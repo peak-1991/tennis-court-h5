@@ -62,7 +62,13 @@ function buildDates(count) {
 }
 
 async function fetchVenueInfo(stId) {
-  const res = await fetch(`${API_BASE}/api-app/anon/h5Index/athlete?topId=${stId}`);
+  const res = await fetch(`${API_BASE}/api-app/anon/h5Index/athlete?topId=${stId}`, {
+    headers: {
+      Accept: 'application/json, text/plain, */*',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    },
+  });
   const json = await res.json();
   if (json.code !== 0) throw new Error(json.msg || '场馆信息获取失败');
 
@@ -78,7 +84,14 @@ async function fetchVenueInfo(stId) {
 async function fetchSchedule(stId, date, env) {
   const res = await fetch(`${API_BASE}/api-app/anon/book/field/list`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/plain, */*',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      Origin: 'https://mp-sport.dongxinwl.cn',
+      Referer: 'https://mp-sport.dongxinwl.cn/',
+    },
     body: JSON.stringify({ stId, projectId: 1, scheduleDate: date }),
   });
   const json = await res.json();
@@ -131,30 +144,28 @@ export async function onRequestGet(context) {
 
     const venues = await Promise.all(
       VENUES.map(async (venue) => {
-        const [info, scheduleList] = await Promise.all([
-          fetchVenueInfo(venue.id).catch(() => null),
-          Promise.all(
-            dates.map(async (date) => {
-              try {
-                return [date, await fetchSchedule(venue.id, date, env)];
-              } catch (err) {
-                return [date, null];
-              }
-            })
-          ),
-        ]);
+        const info = await fetchVenueInfo(venue.id).catch((err) => {
+          console.error('[venues] info failed', venue.id, err && err.message);
+          return null;
+        });
 
         const schedules = {};
-        scheduleList.forEach(([date, raw]) => {
-          if (!raw) return;
-          schedules[date] = {
-            date: raw.scheduleDate || date,
-            openTime: raw.startTime || (info && info.openTime) || '',
-            closeTime: raw.endTime || (info && info.closeTime) || '',
-            step: raw.step || 30,
-            courts: normalizeCourts(raw),
-          };
-        });
+
+        /* 串行抓取，避免并发请求触发上游风控 */
+        for (const date of dates) {
+          try {
+            const raw = await fetchSchedule(venue.id, date, env);
+            schedules[date] = {
+              date: raw.scheduleDate || date,
+              openTime: raw.startTime || (info && info.openTime) || '',
+              closeTime: raw.endTime || (info && info.closeTime) || '',
+              step: raw.step || 30,
+              courts: normalizeCourts(raw),
+            };
+          } catch (err) {
+            console.error('[venues] schedule failed', venue.id, date, err && err.message);
+          }
+        }
 
         return {
           id: venue.id,
@@ -169,6 +180,14 @@ export async function onRequestGet(context) {
         };
       })
     );
+
+    const scheduleCount = venues.reduce(
+      (sum, venue) => sum + Object.keys(venue.schedules).length,
+      0
+    );
+    if (scheduleCount === 0) {
+      throw new Error('上游排期暂不可用');
+    }
 
     const payload = { generatedAt: new Date().toISOString(), dates, venues };
     const response = jsonResponse(payload, 200, { 'Cache-Control': 'public, max-age=300' });
