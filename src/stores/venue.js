@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
-import { fetchSchedule, fetchVenues } from '@/api/venue';
+import { fetchVenueData } from '@/api/venues';
 import { buildScheduleDays, isPastDateTime, toKey } from '@/utils/date';
 
 export const EVENING_START = '18:00';
@@ -42,8 +42,7 @@ function mergeRanges(slots) {
 }
 
 export const useVenueStore = defineStore('venue', () => {
-  const venues = ref([]);
-  const schedules = ref({});
+  const payload = ref(null);
   const date = ref(initialDate());
   const loading = ref(false);
   const error = ref('');
@@ -56,6 +55,16 @@ export const useVenueStore = defineStore('venue', () => {
   }, 60 * 1000);
 
   const days = computed(() => buildScheduleDays(now.value));
+  const venues = computed(() => (payload.value ? payload.value.venues : []));
+
+  const schedules = computed(() => {
+    const map = {};
+    venues.value.forEach((venue) => {
+      const schedule = venue.schedules ? venue.schedules[date.value] : null;
+      if (schedule) map[venue.id] = schedule;
+    });
+    return map;
+  });
 
   /* 两个场馆合并成一组，按场馆分组展示 18:00–22:00 的可订场次 */
   const groups = computed(() =>
@@ -115,58 +124,47 @@ export const useVenueStore = defineStore('venue', () => {
     };
   });
 
-  async function loadAll() {
-    if (!venues.value.length) return;
-
+  async function loadData() {
     loading.value = true;
     error.value = '';
 
-    const results = await Promise.allSettled(
-      venues.value.map((venue) => fetchSchedule(venue.id, date.value))
-    );
+    try {
+      const data = await fetchVenueData();
+      payload.value = data;
 
-    const next = {};
-    const failed = [];
-
-    results.forEach((result, index) => {
-      const venue = venues.value[index];
-      if (result.status === 'fulfilled') {
-        next[venue.id] = result.value;
-      } else {
-        failed.push(venue.short);
+      if (!data.dates || !data.dates.includes(date.value)) {
+        error.value = '排期数据正在更新，请稍后点击刷新';
       }
-    });
-
-    schedules.value = next;
-    if (failed.length > 0) {
-      error.value = `${failed.join('、')} 排期加载失败，请稍后重试`;
+    } catch (err) {
+      error.value = err.message || '排期数据加载失败';
+      payload.value = null;
+    } finally {
+      loading.value = false;
     }
-    loading.value = false;
   }
 
   async function init() {
     if (initialized.value) return;
     initialized.value = true;
+    await loadData();
+  }
 
-    try {
-      venues.value = await fetchVenues();
-      await loadAll();
-    } catch (err) {
-      error.value = err.message || '场馆列表加载失败';
+  function setDate(key) {
+    if (key === date.value) return;
+    date.value = key;
+    if (payload.value && !payload.value.dates.includes(key)) {
+      error.value = '该日期的排期数据尚未生成，请稍后刷新';
+    } else {
+      error.value = '';
     }
   }
 
-  async function setDate(key) {
-    if (key === date.value) return;
-    date.value = key;
-    await loadAll();
-  }
-
   function refresh() {
-    return loadAll();
+    return loadData();
   }
 
   return {
+    payload,
     venues,
     schedules,
     date,
