@@ -129,11 +129,11 @@ export const useVenueStore = defineStore('venue', () => {
     error.value = '';
 
     try {
-      const data = await fetchVenueData();
+      const data = await fetchVenueData(date.value);
       payload.value = data;
 
       if (!data.dates || !data.dates.includes(date.value)) {
-        error.value = '排期数据正在更新，请稍后点击刷新';
+        error.value = '该日期的排期数据暂不可用，请稍后刷新';
       }
     } catch (err) {
       error.value = err.message || '排期数据加载失败';
@@ -149,14 +149,10 @@ export const useVenueStore = defineStore('venue', () => {
     await loadData();
   }
 
-  function setDate(key) {
+  async function setDate(key) {
     if (key === date.value) return;
     date.value = key;
-    if (payload.value && !payload.value.dates.includes(key)) {
-      error.value = '该日期的排期数据尚未生成，请稍后刷新';
-    } else {
-      error.value = '';
-    }
+    await loadData();
   }
 
   function refresh() {

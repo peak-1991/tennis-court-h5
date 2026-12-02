@@ -13,13 +13,13 @@ async function getJson(url, timeout = 8000) {
   }
 }
 
-export async function fetchVenueData() {
+export async function fetchVenueData(date) {
   /* Cloudflare Pages 部署在根路径，有 /api/venues Function；GitHub Pages 只有静态数据 */
   if (BASE === '/') {
     try {
-      return await getJson('/api/venues');
+      return await getJson(`/api/venues?date=${encodeURIComponent(date)}`);
     } catch (err) {
-      /* 本地开发或未配置 Functions 时回退到构建产物 */
+      /* 本地开发或 Functions 不可用时回退到构建产物 */
     }
   }
 
