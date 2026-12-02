@@ -131,8 +131,12 @@ function jsonResponse(payload, status = 200, extraHeaders = {}) {
 
 export async function onRequestGet(context) {
   const { request, env } = context;
+  const url = new URL(request.url);
+  const dateParam = url.searchParams.get('date') || '';
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? dateParam : buildDates(1)[0];
+
   const cache = typeof caches !== 'undefined' ? caches.default : null;
-  const cacheKey = new Request(new URL('/api/venues', request.url).toString(), { method: 'GET' });
+  const cacheKey = new Request(`${url.origin}/api/venues?date=${date}`, { method: 'GET' });
 
   if (cache) {
     const hit = await cache.match(cacheKey);
@@ -140,31 +144,28 @@ export async function onRequestGet(context) {
   }
 
   try {
-    const dates = buildDates(4);
-
     const venues = await Promise.all(
       VENUES.map(async (venue) => {
-        const info = await fetchVenueInfo(venue.id).catch((err) => {
-          console.error('[venues] info failed', venue.id, err && err.message);
-          return null;
-        });
+        const [info, raw] = await Promise.all([
+          fetchVenueInfo(venue.id).catch((err) => {
+            console.error('[venues] info failed', venue.id, err && err.message);
+            return null;
+          }),
+          fetchSchedule(venue.id, date, env).catch((err) => {
+            console.error('[venues] schedule failed', venue.id, date, err && err.message);
+            return null;
+          }),
+        ]);
 
         const schedules = {};
-
-        /* 串行抓取，避免并发请求触发上游风控 */
-        for (const date of dates) {
-          try {
-            const raw = await fetchSchedule(venue.id, date, env);
-            schedules[date] = {
-              date: raw.scheduleDate || date,
-              openTime: raw.startTime || (info && info.openTime) || '',
-              closeTime: raw.endTime || (info && info.closeTime) || '',
-              step: raw.step || 30,
-              courts: normalizeCourts(raw),
-            };
-          } catch (err) {
-            console.error('[venues] schedule failed', venue.id, date, err && err.message);
-          }
+        if (raw) {
+          schedules[date] = {
+            date: raw.scheduleDate || date,
+            openTime: raw.startTime || (info && info.openTime) || '',
+            closeTime: raw.endTime || (info && info.closeTime) || '',
+            step: raw.step || 30,
+            courts: normalizeCourts(raw),
+          };
         }
 
         return {
@@ -181,16 +182,12 @@ export async function onRequestGet(context) {
       })
     );
 
-    const scheduleCount = venues.reduce(
-      (sum, venue) => sum + Object.keys(venue.schedules).length,
-      0
-    );
-    if (scheduleCount === 0) {
+    if (venues.every((venue) => Object.keys(venue.schedules).length === 0)) {
       throw new Error('上游排期暂不可用');
     }
 
-    const payload = { generatedAt: new Date().toISOString(), dates, venues };
-    const response = jsonResponse(payload, 200, { 'Cache-Control': 'public, max-age=300' });
+    const payload = { generatedAt: new Date().toISOString(), dates: [date], venues };
+    const response = jsonResponse(payload, 200, { 'Cache-Control': 'public, max-age=120' });
 
     if (cache) context.waitUntil(cache.put(cacheKey, response.clone()));
     return response;
