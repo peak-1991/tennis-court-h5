@@ -1,5 +1,25 @@
 import forge from 'node-forge';
 
+/*
+ * Workers 的 Web Crypto 没有 Node 的 randomBytes，而 node-forge 的
+ * RSA 盲化会调用 crypto.randomBytes，这里补一个兼容实现。
+ */
+if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomBytes !== 'function') {
+  try {
+    globalThis.crypto.randomBytes = (size) => {
+      const bytes = new Uint8Array(size);
+      globalThis.crypto.getRandomValues(bytes);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      return { toString: () => binary };
+    };
+  } catch (err) {
+    /* 若 crypto 只读则忽略 */
+  }
+}
+
 /**
  * Cloudflare Pages Function: GET /api/venues
  * 实时抓取两个场馆未来 4 天的排期，解密后聚合返回。
@@ -28,20 +48,107 @@ const VENUES = [
   },
 ];
 
-let privateKey = null;
+/* ---------- 纯 JS RSA（PKCS#1 v1.5）解密，避开 Node 的 randomBytes ---------- */
 
-function getPrivateKey(env) {
-  if (privateKey) return privateKey;
+const keyCache = new Map();
 
-  const base64 = ((env && env.DONGXIN_PRIVATE_KEY) || FALLBACK_PKCS1).replace(/\s+/g, '');
-  const pem = `-----BEGIN RSA PRIVATE KEY-----\n${base64.match(/.{1,64}/g).join('\n')}\n-----END RSA PRIVATE KEY-----`;
-  privateKey = forge.pki.privateKeyFromPem(pem);
-  return privateKey;
+function parsePkcs1(base64) {
+  const binary = atob(base64);
+  const der = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) der[i] = binary.charCodeAt(i);
+
+  function readTlv(offset) {
+    let pos = offset + 1; // 跳过 tag
+    let len = der[pos];
+    pos += 1;
+
+    if (len & 0x80) {
+      const count = len & 0x7f;
+      len = 0;
+      for (let i = 0; i < count; i += 1) {
+        len = (len << 8) | der[pos];
+        pos += 1;
+      }
+    }
+
+    return { start: pos, len, next: pos + len };
+  }
+
+  const outer = readTlv(0);
+  let offset = outer.start;
+
+  const version = readTlv(offset);
+  offset = version.next;
+
+  const nTlv = readTlv(offset);
+  offset = nTlv.next;
+
+  const eTlv = readTlv(offset);
+  offset = eTlv.next;
+
+  const dTlv = readTlv(offset);
+
+  const toBigInt = (tlv) => {
+    let hex = '';
+    for (let i = 0; i < tlv.len; i += 1) {
+      hex += der[tlv.start + i].toString(16).padStart(2, '0');
+    }
+    return BigInt(`0x${hex || '0'}`);
+  };
+
+  return { n: toBigInt(nTlv), d: toBigInt(dTlv) };
+}
+
+function modPow(base, exponent, modulus) {
+  let result = 1n;
+  let value = base % modulus;
+  let exp = exponent;
+
+  while (exp > 0n) {
+    if (exp & 1n) result = (result * value) % modulus;
+    value = (value * value) % modulus;
+    exp >>= 1n;
+  }
+
+  return result;
+}
+
+function getRsaKey(base64) {
+  const cached = keyCache.get(base64);
+  if (cached) return cached;
+
+  const key = parsePkcs1(base64);
+  keyCache.set(base64, key);
+  return key;
+}
+
+function rsaDecrypt(enKey, base64) {
+  const { n, d } = getRsaKey(base64);
+  const nBytes = Math.ceil(n.toString(16).length / 2);
+
+  const binary = atob(enKey);
+  let hex = '';
+  for (let i = 0; i < binary.length; i += 1) {
+    hex += binary.charCodeAt(i).toString(16).padStart(2, '0');
+  }
+
+  const message = modPow(BigInt(`0x${hex}`), d, n).toString(16).padStart(nBytes * 2, '0');
+  const bytes = [];
+  for (let i = 0; i < message.length; i += 2) {
+    bytes.push(parseInt(message.slice(i, i + 2), 16));
+  }
+
+  if (bytes[0] !== 0 || bytes[1] !== 2) throw new Error('RSA 填充校验失败');
+
+  let index = 2;
+  while (index < bytes.length && bytes[index] !== 0) index += 1;
+
+  return String.fromCharCode(...bytes.slice(index + 1));
 }
 
 function decryptPayload(enData, enKey, env) {
-  const key = getPrivateKey(env);
-  const aesKey = key.decrypt(forge.util.decode64(enKey), 'RSAES-PKCS1-V1_5');
+  const base64 = ((env && env.DONGXIN_PRIVATE_KEY) || FALLBACK_PKCS1).replace(/\s+/g, '');
+  const aesKey = rsaDecrypt(enKey, base64);
 
   const decipher = forge.cipher.createDecipher('AES-ECB', aesKey);
   decipher.start();
