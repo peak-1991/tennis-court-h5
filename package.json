@@ -7,7 +7,8 @@
     "data": "node scripts/fetch-data.mjs",
     "dev": "npm run data && vite",
     "build": "npm run data && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "deploy": "npm run build && wrangler pages deploy dist --project-name tennis-court-h5 --branch main"
   },
   "dependencies": {
     "node-forge": "^1.4.4",
@@ -16,6 +17,7 @@
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",
-    "vite": "^5.4.11"
+    "vite": "^5.4.11",
+    "wrangler": "^4.170.0"
   }
 }
