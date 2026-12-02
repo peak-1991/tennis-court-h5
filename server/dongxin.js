@@ -28,7 +28,7 @@ const KEY_PIECES = [
 
 const FALLBACK_KEY_B64 = KEY_PIECES.map((piece) => Buffer.from(piece, 'base64').toString('utf8')).join('');
 /* 可用 DONGXIN_PRIVATE_KEY 环境变量覆盖（GitHub Actions 中配置为 Secret） */
-const PRIVATE_KEY_B64 = (process.env.DONGXIN_PRIVATE_KEY || FALLBACK_KEY_B64).replace(/\s+/g, '');
+export const PRIVATE_KEY_B64 = (process.env.DONGXIN_PRIVATE_KEY || FALLBACK_KEY_B64).replace(/\s+/g, '');
 const PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----\n${PRIVATE_KEY_B64.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`;
 
 export const VENUES = [

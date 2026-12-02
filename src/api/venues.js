@@ -1,10 +1,27 @@
-export async function fetchVenueData() {
-  const base = import.meta.env.BASE_URL || '/';
-  const res = await fetch(`${base}data/venues.json?t=${Date.now()}`, { cache: 'no-store' });
+const BASE = import.meta.env.BASE_URL || '/';
 
-  if (!res.ok) {
-    throw new Error(`排期数据加载失败（${res.status}）`);
+async function getJson(url, timeout = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+
+  try {
+    const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchVenueData() {
+  /* Cloudflare Pages 部署在根路径，有 /api/venues Function；GitHub Pages 只有静态数据 */
+  if (BASE === '/') {
+    try {
+      return await getJson('/api/venues');
+    } catch (err) {
+      /* 本地开发或未配置 Functions 时回退到构建产物 */
+    }
   }
 
-  return res.json();
+  return getJson(`${BASE}data/venues.json?t=${Date.now()}`);
 }
