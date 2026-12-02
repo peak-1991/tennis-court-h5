@@ -4,8 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "data": "node scripts/fetch-data.mjs",
+    "dev": "npm run data && vite",
+    "build": "npm run data && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

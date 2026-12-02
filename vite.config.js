@@ -1,10 +1,10 @@
 import { fileURLToPath, URL } from 'node:url';
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
-import { venueApiPlugin } from './server/plugin.js';
 
 export default defineConfig({
-  plugins: [vue(), venueApiPlugin()],
+  base: process.env.GITHUB_ACTIONS ? '/tennis-court-h5/' : '/',
+  plugins: [vue()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

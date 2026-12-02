@@ -1,5 +1,8 @@
 node_modules
 dist
+public/data
 *.local
+.env
+.env.local
 .DS_Store
 npm-debug.log*
