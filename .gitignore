@@ -1,6 +1,7 @@
 node_modules
 dist
 public/data
+.wrangler
 *.local
 .env
 .env.local
