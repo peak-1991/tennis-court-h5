@@ -27,10 +27,13 @@ const fullCount = computed(() =>
   Math.max(0, store.eveningStats.totalCourts - store.eveningStats.freeCourts)
 );
 
-function bookUrl(venue) {
-  const url = new URL(venue.bookUrl);
-  url.searchParams.set('scheduleDate', store.date);
-  return url.toString();
+/* 授权入口只能在微信内完成（跳 open.weixin.qq.com 的 snsapi_userinfo），其他环境直接提示 */
+const inWechat = /MicroMessenger/i.test(navigator.userAgent);
+
+function guardBook(event) {
+  if (inWechat) return;
+  event.preventDefault();
+  window.alert('请在微信中打开本页面后再预约');
 }
 </script>
 
@@ -128,10 +131,11 @@ function bookUrl(venue) {
                     <a
                       v-if="group.venue.bookUrl"
                       class="h5-range"
-                      :href="bookUrl(group.venue)"
+                      :href="group.venue.bookUrl"
                       target="_blank"
                       rel="noopener"
                       :aria-label="`前往预约 ${court.name} ${range.start} 至 ${range.end}`"
+                      @click="guardBook"
                     >
                       <b>{{ range.start }}–{{ range.end }}</b>
                       <em v-if="range.price">¥{{ range.price }}/30分钟</em>
@@ -162,7 +166,7 @@ function bookUrl(venue) {
         </div>
 
         <p class="h5-tip">
-          只显示 18:00–22:00 仍可预订的场次 · 点击时段前往场馆预约页（微信内需登录）<br />
+          只显示 18:00–22:00 仍可预订的场次 · 点击时段先完成微信授权，再在场馆首页进入「场地预订」<br />
           价格按 30 分钟计 · 数据缓存 60 秒
         </p>
       </section>

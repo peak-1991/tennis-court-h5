@@ -31,20 +31,40 @@ const FALLBACK_KEY_B64 = KEY_PIECES.map((piece) => Buffer.from(piece, 'base64').
 export const PRIVATE_KEY_B64 = (process.env.DONGXIN_PRIVATE_KEY || FALLBACK_KEY_B64).replace(/\s+/g, '');
 const PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----\n${PRIVATE_KEY_B64.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`;
 
+/**
+ * 订场页 /book 的路由带 meta.permission，加载时会调用需要 Bearer token 的
+ * api-app/book/field/list；token 存在站点自己的 localStorage 里，只能由它的
+ * 微信授权入口写入。直接深链 /book 会因无 token 或 token 过期一直弹
+ * 「授权已过期」，且 /logout 缺少 topId 时不会重新授权。
+ * 因此统一跳授权入口：微信内完成授权后落到站点首页，由用户进入「场地预订」。
+ * 注意：授权入口的 redirectCode 只映射 order/ticket/appo/card 等页面，不支持 book，
+ * 所以无法在授权后自动回到带日期的订场页。
+ *
+ * topId 必须用场馆组 spId（如 100026001000），不能用场馆 stId：
+ * 微信授权配置挂在 spId 这一层，用 stId 会在回调时返回「配置错误，请联系管理员！」。
+ */
+const AUTH_ENTRY = 'https://api3.dongxinwl.cn/api-uaa/social/weixin/login';
+
+function authEntryUrl(spId) {
+  return `${AUTH_ENTRY}?clientId=h5Athlete&topId=${spId}&redirectCode=0`;
+}
+
 export const VENUES = [
   {
     id: 100026001001,
+    spId: 100026001000,
     key: 'binjiang',
     name: '滨江体育公园小球项目（万江）',
     short: '滨江体育公园',
-    bookUrl: 'https://mp-sport.dongxinwl.cn/book?projectId=1&stId=100026001001',
+    bookUrl: authEntryUrl(100026001000),
   },
   {
     id: 100026001004,
+    spId: 100026001000,
     key: 'tennis-center',
     name: '网球中心（东城区八一路）',
     short: '网球中心',
-    bookUrl: 'https://mp-sport.dongxinwl.cn/book?projectId=1&stId=100026001004',
+    bookUrl: authEntryUrl(100026001000),
   },
 ];
 
