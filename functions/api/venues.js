@@ -31,20 +31,38 @@ const API_BASE = 'https://api3.dongxinwl.cn';
 const FALLBACK_PKCS1 =
   'MIICXQIBAAKBgQDYM45HOibWgNg8YmprFihh+2BAk6PuxSN5Ab1nuOoc0wkbAyy1aYn+jD7WctfRJH7mxHqjuRkO0BLX3R28D40DX7o68G7R6JnLlak5puK3a+chPcAEbF9Ne5ym74npXXRoKsiYX1WFMk51tjKQFiLsdX2ondYHhjY3N6GVS7Oc0wIDAQABAoGBALblPlpxDkPt8X97vgzjTLw+3FkkzMyDxxNp7mHdY2eI+633TI4XPx6wY8QkmQAbQKNV2W3Bezo1uYsVSj86ZI3E3MSV0Mcc6BcN520nCdLNv/A+lBZka6Skz6tPm2zEYXyAPzCIzZlPp66P/OA+EYlAxhW8iCS4TM/xFnFE4nCxAkEA8z4aaFTE9v1+nWn0auZn06YNCh3nFBOnJEwjGdvTlCq7let3BoL91uPEKOrZtRqL3gnsMweP53OFSlwMBTqXqwJBAOOKYkhPHF9UxoMbjusn7vFYimJ/48MW4WR36A+zTRm4HwX8OcThiP/waCAlyVMx7cxw8wQ88eY5M91GVolUx3kCQFZ01nIK309i3qQYyvVMG89QkAXuhvnN2nS+UyOXzOY3IiGxZcb8vDirEEfy4ZrLardrE3c30uBTYScC/IrHPq0CQQCTwV/y7pRQ/17s8i9LWqIZzNIIBl4jaC8yq35g+6C8a8iRfWkSBRaOhFFJVuA2Cv0NPedAwEagplKchLla8leZAkBgGR0MFbCVTKyuOmeyipBk9xDOiDxR4thoYtrxVaUs6GVLFsRZUSt/06qodFERG1c2Vmh1XTlvjikcnUHncm0g';
 
+/*
+ * 订场页 /book 的路由带 meta.permission，加载时会调用需要 Bearer token 的
+ * api-app/book/field/list；token 存在站点自己的 localStorage 里，只能由它的
+ * 微信授权入口写入。直接深链 /book 会因无 token 或 token 过期一直弹
+ * 「授权已过期」，且 /logout 缺少 topId 时不会重新授权。
+ * 因此统一跳授权入口：微信内完成授权后落到站点首页，由用户进入「场地预订」。
+ *
+ * topId 必须用场馆组 spId（如 100026001000），不能用场馆 stId：
+ * 微信授权配置挂在 spId 这一层，用 stId 会在回调时返回「配置错误，请联系管理员！」。
+ */
+const AUTH_ENTRY = 'https://api3.dongxinwl.cn/api-uaa/social/weixin/login';
+
+function authEntryUrl(spId) {
+  return `${AUTH_ENTRY}?clientId=h5Athlete&topId=${spId}&redirectCode=0`;
+}
+
 const VENUES = [
   {
     id: 100026001001,
+    spId: 100026001000,
     key: 'binjiang',
     name: '滨江体育公园小球项目（万江）',
     short: '滨江体育公园',
-    bookUrl: 'https://mp-sport.dongxinwl.cn/book?projectId=1&stId=100026001001',
+    bookUrl: authEntryUrl(100026001000),
   },
   {
     id: 100026001004,
+    spId: 100026001000,
     key: 'tennis-center',
     name: '网球中心（东城区八一路）',
     short: '网球中心',
-    bookUrl: 'https://mp-sport.dongxinwl.cn/book?projectId=1&stId=100026001004',
+    bookUrl: authEntryUrl(100026001000),
   },
 ];
 
