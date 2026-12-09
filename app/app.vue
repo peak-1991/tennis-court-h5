@@ -534,7 +534,9 @@ async function removeSubscription(): Promise<void> {
 <style scoped>
 .page {
   min-height: 100vh;
+  min-height: 100dvh;
   padding-bottom: 32px;
+  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
 }
 
 .hero {
@@ -664,6 +666,7 @@ code {
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
+  touch-action: manipulation;
   transition: transform 0.12s ease, background 0.12s ease;
 }
 
@@ -808,7 +811,8 @@ input[type='checkbox']:focus-visible {
   background: #fbfdfb;
   color: var(--text, #12241c);
   font: inherit;
-  font-size: 15px;
+  /* 16px 是 iOS Safari 不触发聚焦自动放大的下限 */
+  font-size: 16px;
 }
 
 .input.is-invalid {
@@ -835,7 +839,7 @@ input[type='checkbox']:focus-visible {
 }
 
 .time-item .input {
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .venue-list {
