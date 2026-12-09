@@ -18,7 +18,7 @@
   // database_id 由 `npm run d1:setup` 创建并回填；换 Cloudflare 账号时重跑即可。
   "vars": {
     "ENV_NAME": "production",
-    "REF_URL": "https://sct.ftqq.com/r/1000060",
+    "REF_URL": "https://sct.ftqq.com/",
     "MAX_PUSH_PER_DAY": "4",
     "OPEN_AT": "12:00",
     "DRY_RUN": "false"
@@ -40,7 +40,7 @@
       "name": "tennis-court-h5-dev",
       "vars": {
         "ENV_NAME": "dev",
-        "REF_URL": "https://sct.ftqq.com/r/1000060",
+        "REF_URL": "https://sct.ftqq.com/",
         "MAX_PUSH_PER_DAY": "4",
         "OPEN_AT": "12:00",
         "DRY_RUN": "true"

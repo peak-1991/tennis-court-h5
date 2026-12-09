@@ -2,7 +2,13 @@ export default defineNuxtConfig({
   /* Cloudflare Workers + Static Assets，页面/API/定时任务共用同一个 Worker */
   compatibilityDate: '2026-12-06',
 
-  css: ['~/assets/css/main.css'],
+  /* @vant/nuxt 1.0.8 的按需样式注入与 Nuxt 4.7 的组件导入方式不兼容，
+     这里关闭 importStyle，直接引入完整样式，避免 Field/Cell 等组件无样式 */
+  css: ['vant/lib/index.css', '~/assets/css/main.css'],
+  modules: ['@vant/nuxt'],
+  vant: {
+    importStyle: false,
+  },
   devtools: { enabled: false },
 
   nitro: {

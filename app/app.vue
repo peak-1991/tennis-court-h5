@@ -6,14 +6,17 @@ interface VenueOption { key: string; label: string; hint: string }
 interface FormState { sendKey: string; start: string; end: string; venues: string[]; consent: boolean; enabled: boolean }
 interface Creds { id: string; token: string }
 interface ConfigBody { sendKey: string; start: string; end: string; venues: string[]; enabled: boolean; consent: boolean }
+interface FieldHandle { focus: () => void }
+interface TimePickerConfirm { selectedValues: string[] }
 type StatusType = '' | 'ok' | 'error' | 'neutral';
+type TimeField = 'start' | 'end';
 
 function errorMessage(err: unknown): string {
-  return err instanceof Error ? errorMessage(err) : String(err);
+  return err instanceof Error ? err.message : String(err);
 }
 
-/* 推荐链接：只用 noopener，不用 noreferrer，避免丢掉来源信息 */
-const REF_URL = 'https://sct.ftqq.com/r/1000060';
+/* Server酱 官网：用户在这里自行获取 SendKey */
+const REF_URL = 'https://sct.ftqq.com/';
 const PUSH_ENDPOINT = 'https://sctapi.ftqq.com';
 const STORAGE_KEY = 'tennis-subscription-v1';
 const API = '/api/subscriptions';
@@ -45,12 +48,14 @@ const loading = ref(false);
 const submitting = ref(false);
 const testing = ref(false);
 const submitted = ref(false);
-const confirmDelete = ref(false);
 const showKey = ref(false);
+const activeTime = ref<TimeField | null>(null);
+const pickerValue = ref<string[]>(['18', '00']);
+const activeAbout = ref<Array<string | number>>(['about']);
 const touched = reactive({ sendKey: false, range: false, venues: false, consent: false });
 const status = reactive<{ type: StatusType; text: string }>({ type: '', text: '' });
-const keyInput = ref<HTMLInputElement | null>(null);
-const startInput = ref<HTMLInputElement | null>(null);
+const keyInput = ref<FieldHandle | null>(null);
+const endInput = ref<FieldHandle | null>(null);
 
 /* SSR 期间不能访问 navigator / localStorage，统一在 onMounted 里读取 */
 const inWechat = ref(false);
@@ -64,6 +69,19 @@ const isTestEnv = computed(() => envLabel.value === '测试环境');
 const lastPushText = computed(() => {
   const value = sub.value?.lastPushAt;
   return value ? new Date(value).toLocaleString('zh-CN') : '暂无';
+});
+
+const showTimePicker = computed({
+  get: () => activeTime.value !== null,
+  set: (value: boolean) => {
+    if (!value) activeTime.value = null;
+  },
+});
+const pickerTitle = computed(() => (activeTime.value === 'end' ? '选择结束时间' : '选择开始时间'));
+const statusIcon = computed(() => {
+  if (status.type === 'ok') return 'passed';
+  if (status.type === 'error') return 'warning-o';
+  return 'info-o';
 });
 
 const isTime = (value: string): boolean => typeof value === 'string' && /^\d{2}:\d{2}$/.test(value);
@@ -103,7 +121,7 @@ function setStatus(type: StatusType, text: string): void {
 
 function focusFirstInvalid(): void {
   if (keyError.value) keyInput.value?.focus();
-  else if (rangeError.value) startInput.value?.focus();
+  else if (rangeError.value) endInput.value?.focus();
 }
 
 function validate(): boolean {
@@ -117,6 +135,26 @@ function validate(): boolean {
 watch(hasError, (invalid) => {
   if (!invalid && status.type === 'error' && status.text === VALIDATION_TEXT) setStatus('', '');
 });
+
+function openTimePicker(field: TimeField): void {
+  const [hour = '18', minute = '00'] = (form[field] || '18:00').split(':');
+  pickerValue.value = [hour.padStart(2, '0'), minute.padStart(2, '0')];
+  activeTime.value = field;
+}
+
+function confirmTimePicker({ selectedValues }: TimePickerConfirm): void {
+  if (!activeTime.value) return;
+  form[activeTime.value] = selectedValues.slice(0, 2).join(':');
+  touched.range = true;
+  activeTime.value = null;
+}
+
+function toggleVenue(key: string): void {
+  const index = form.venues.indexOf(key);
+  if (index >= 0) form.venues.splice(index, 1);
+  else form.venues.push(key);
+  touched.venues = true;
+}
 
 function readCreds(): Creds | null {
   try {
@@ -236,7 +274,6 @@ async function submit(): Promise<boolean> {
 
     if (data.token) saveCreds({ id: data.id, token: data.token });
     applySubscription(data);
-    confirmDelete.value = false;
     setStatus(
       'ok',
       data.recovered
@@ -252,9 +289,10 @@ async function submit(): Promise<boolean> {
   }
 }
 
-async function toggleEnabled(): Promise<void> {
+async function setEnabled(value: boolean): Promise<void> {
+  if (submitting.value || value === form.enabled) return;
   const previous = form.enabled;
-  form.enabled = !previous;
+  form.enabled = value;
   const ok = await submit();
   if (!ok) form.enabled = previous;
 }
@@ -294,9 +332,16 @@ async function testPush(): Promise<void> {
 }
 
 async function removeSubscription(): Promise<void> {
-  if (!confirmDelete.value) {
-    confirmDelete.value = true;
-    setStatus('', '再次点击「确认删除」才会删除订阅与已保存的 SendKey');
+  try {
+    await showConfirmDialog({
+      title: '删除订阅',
+      message: '删除后服务端不再保存你的 SendKey，也不再推送提醒。',
+      showCancelButton: true,
+      cancelButtonText: '再想想',
+      confirmButtonText: '确认删除',
+      confirmButtonColor: '#a3302a',
+    });
+  } catch {
     return;
   }
   submitting.value = true;
@@ -314,7 +359,6 @@ async function removeSubscription(): Promise<void> {
     form.sendKey = '';
     form.enabled = true;
     submitted.value = false;
-    confirmDelete.value = false;
     setStatus('ok', '订阅已删除，服务端不再保存你的 SendKey');
   } catch (err) {
     setStatus('error', `删除失败：${errorMessage(err)}。请重试`);
@@ -345,32 +389,43 @@ async function removeSubscription(): Promise<void> {
           <p>配置一次，服务端自动盯场并推送到微信</p>
         </div>
       </div>
-      <p class="hero-note">
-        <span class="env-badge" :class="{ 'is-test': isTestEnv }">{{ envLabel }}</span>
-        无需安装软件、无需运行脚本 · 每天北京时间 12:00 放新一天排期
-      </p>
+      <div class="hero-note">
+        <van-tag
+          round
+          plain
+          class="env-tag"
+          :class="isTestEnv ? 'is-test' : 'is-prod'"
+          :color="isTestEnv ? '#ffd8a8' : '#d7f26a'"
+          :text-color="isTestEnv ? '#ffd8a8' : '#d7f26a'"
+        >
+          <i class="env-dot" aria-hidden="true" />
+          <span>{{ envLabel }}</span>
+        </van-tag>
+        <span>无需安装软件、无需运行脚本 · 每天北京时间 12:00 放新一天排期</span>
+      </div>
     </header>
 
     <main class="main">
-      <p
+      <van-notice-bar
         v-if="status.text"
-        class="status"
+        class="status-bar"
         :class="`is-${status.type || 'neutral'}`"
+        :left-icon="statusIcon"
+        :text="status.text"
+        :wrapable="true"
+        :scrollable="false"
         :role="status.type === 'error' ? 'alert' : 'status'"
         aria-live="polite"
-      >
-        {{ status.text }}
-      </p>
+      />
 
-      <section v-if="loading" class="card" aria-live="polite">
-        <h2 class="card-title">正在读取订阅</h2>
-        <p class="card-desc">正在连接服务端，请稍候…</p>
+      <section v-if="loading" class="card loading-card" aria-live="polite">
+        <van-loading size="1.5rem" vertical>正在读取订阅…</van-loading>
       </section>
 
       <section v-else-if="status.type === 'error' && creds && !sub" class="card">
         <h2 class="card-title">暂时无法读取订阅</h2>
         <p class="card-desc">服务端连接失败，或管理凭证已失效。可以重试，也可以用同一个 SendKey 重新订阅。</p>
-        <button class="btn btn-secondary" type="button" @click="loadSubscription">重试</button>
+        <van-button type="primary" block round @click="loadSubscription">重试</van-button>
       </section>
 
       <template v-if="!loading">
@@ -380,151 +435,167 @@ async function removeSubscription(): Promise<void> {
             提醒通过 Server酱 推送到微信，需要你自己的 SendKey（免费，每天 5 条）。
             在它的页面用微信扫码登录，复制 <code>SCT</code> 开头的 SendKey 即可。
           </p>
-          <a class="btn btn-primary" :href="REF_URL" target="_blank" rel="noopener">
+          <van-button tag="a" :href="REF_URL" target="_blank" rel="noopener" type="primary" block round>
             去获取 SendKey
-            <span aria-hidden="true">↗</span>
-          </a>
-          <p class="hint">通过此链接注册，站长可获得 Server酱 的推荐奖励，你获得的服务与价格不变。</p>
+          </van-button>
           <p v-if="inWechat" class="hint hint-warn">若在微信内无法打开，请点右上角「…」→「在浏览器中打开」。</p>
           <p class="hint">注意：Server酱³ App 的 <code>sctp</code> 开头 AppKey 不适用于本工具。</p>
         </section>
 
-        <form class="card" aria-labelledby="config-title" novalidate @submit.prevent="submit">
-          <div class="card-head">
-            <h2 id="config-title" class="card-title">{{ subscribed ? '管理订阅' : '第二步 · 配置提醒' }}</h2>
-            <span v-if="sub" class="badge">{{ sub?.enabled ? '已启用' : '已暂停' }} · {{ sub?.hint }}</span>
+        <section class="section" aria-labelledby="config-title">
+          <div class="section-head">
+            <h2 id="config-title" class="section-title">{{ subscribed ? '管理订阅' : '第二步 · 配置提醒' }}</h2>
+            <van-tag v-if="sub" class="sub-tag" plain round type="primary">
+              {{ sub.enabled ? '已启用' : '已暂停' }} · {{ sub.hint }}
+            </van-tag>
           </div>
 
-          <div v-if="sub" class="summary">
-            <p><strong>订阅编号</strong><span class="mono">{{ sub?.id }}</span></p>
-            <p><strong>今日已推送</strong><span>{{ sub?.pushCountToday }} 条</span></p>
-            <p><strong>最近推送</strong><span>{{ lastPushText }}</span></p>
-            <p v-if="isTestEnv"><strong>环境</strong><span>测试环境 · 自动推送不会真实发出</span></p>
-          </div>
+          <van-form @submit="submit">
+            <van-cell-group inset>
+              <template v-if="sub">
+                <van-cell title="订阅编号" :value="sub.id" value-class="cell-value-mono" />
+                <van-cell title="今日已推送" :value="`${sub.pushCountToday} 条`" />
+                <van-cell title="最近推送" :value="lastPushText" />
+                <van-cell
+                  v-if="isTestEnv"
+                  title="环境"
+                  value="测试环境 · 自动推送不会真实发出"
+                  value-class="cell-value-wrap"
+                />
+              </template>
 
-          <div class="field">
-            <label for="sendkey">{{ subscribed ? '更换 SendKey（留空则不修改）' : '你的 SendKey' }}</label>
-            <div class="key-row">
-              <input
-                id="sendkey"
+              <van-field
                 ref="keyInput"
                 v-model="form.sendKey"
-                class="input"
-                :class="{ 'is-invalid': showKeyError }"
+                label="SendKey"
                 :type="showKey ? 'text' : 'password'"
+                :placeholder="subscribed ? '留空则不修改' : 'SCT 开头的 SendKey'"
+                :error-message="showKeyError ? keyError : ''"
+                :border="false"
                 autocomplete="off"
                 autocapitalize="off"
-                spellcheck="false"
-                placeholder="SCT 开头的 SendKey"
-                :aria-invalid="showKeyError ? 'true' : 'false'"
-                aria-describedby="sendkey-help sendkey-error"
+                :spellcheck="false"
                 @blur="touched.sendKey = true"
-                @input="touched.sendKey = true"
+                @update:model-value="touched.sendKey = true"
+              >
+                <template #button>
+                  <van-button
+                    size="small"
+                    plain
+                    type="primary"
+                    :aria-label="showKey ? '隐藏 SendKey' : '显示 SendKey'"
+                    @click="showKey = !showKey"
+                  >
+                    {{ showKey ? '隐藏' : '显示' }}
+                  </van-button>
+                </template>
+              </van-field>
+              <p class="field-help">
+                {{ subscribed ? '服务端只保存密文；换设备时用同一个 SendKey 重新提交即可找回订阅' : '提交后加密存入本站数据库，仅用于给你推送提醒' }}
+              </p>
+
+              <van-field
+                label="开始时间"
+                :model-value="form.start"
+                readonly
+                is-link
+                @click="openTimePicker('start')"
               />
-              <button
-                class="btn btn-icon"
-                type="button"
-                :aria-label="showKey ? '隐藏 SendKey' : '显示 SendKey'"
-                @click="showKey = !showKey"
+              <van-field
+                ref="endInput"
+                label="结束时间"
+                :model-value="form.end"
+                readonly
+                is-link
+                :error-message="showRangeError ? rangeError : ''"
+                @click="openTimePicker('end')"
+              />
+
+              <van-cell title="监控场馆" />
+              <van-checkbox-group v-model="form.venues" @change="touched.venues = true">
+                <van-cell
+                  v-for="venue in VENUE_OPTIONS"
+                  :key="venue.key"
+                  clickable
+                  @click="toggleVenue(venue.key)"
+                >
+                  <template #title>
+                    <span class="venue-name">{{ venue.label }}</span>
+                    <span class="venue-hint">{{ venue.hint }}</span>
+                  </template>
+                  <template #right-icon>
+                    <van-checkbox :name="venue.key" :aria-label="venue.label" @click.stop />
+                  </template>
+                </van-cell>
+              </van-checkbox-group>
+              <p v-if="showVenuesError" class="group-error">{{ venuesError }}</p>
+
+              <van-cell v-if="sub" title="自动推送" label="暂停后保留订阅，不再推送提醒" center>
+                <template #right-icon>
+                  <van-switch
+                    :model-value="form.enabled"
+                    :loading="submitting"
+                    size="1.25rem"
+                    aria-label="自动推送"
+                    @update:model-value="setEnabled"
+                  />
+                </template>
+              </van-cell>
+            </van-cell-group>
+
+            <div v-if="!subscribed" class="consent-block">
+              <van-checkbox
+                v-model="form.consent"
+                class="consent-checkbox"
+                shape="square"
+                icon-size="1.125rem"
+                @change="touched.consent = true"
               >
-                {{ showKey ? '隐藏' : '显示' }}
-              </button>
-            </div>
-            <p id="sendkey-help" class="field-help">
-              {{ subscribed ? '服务端只保存密文；换设备时用同一个 SendKey 重新提交即可找回订阅' : '提交后加密存入本站数据库，仅用于给你推送提醒' }}
-            </p>
-            <p v-if="showKeyError" id="sendkey-error" class="field-error">{{ keyError }}</p>
-          </div>
-
-          <fieldset class="field" aria-describedby="range-error">
-            <legend>监控时段</legend>
-            <div class="time-row">
-              <label class="time-item" for="start">
-                <span>开始</span>
-                <input
-                  id="start"
-                  ref="startInput"
-                  v-model="form.start"
-                  class="input"
-                  :class="{ 'is-invalid': showRangeError }"
-                  type="time"
-                  @change="touched.range = true"
-                />
-              </label>
-              <label class="time-item" for="end">
-                <span>结束</span>
-                <input
-                  id="end"
-                  v-model="form.end"
-                  class="input"
-                  :class="{ 'is-invalid': showRangeError }"
-                  type="time"
-                  @change="touched.range = true"
-                />
-              </label>
-            </div>
-            <p v-if="showRangeError" id="range-error" class="field-error">{{ rangeError }}</p>
-          </fieldset>
-
-          <fieldset class="field" aria-describedby="venues-error">
-            <legend>监控场馆</legend>
-            <div class="venue-list">
-              <label v-for="venue in VENUE_OPTIONS" :key="venue.key" class="venue">
-                <input v-model="form.venues" type="checkbox" :value="venue.key" @change="touched.venues = true" />
-                <span class="venue-text">
-                  <strong>{{ venue.label }}</strong>
-                  <small>{{ venue.hint }}</small>
+                <span class="consent-text">
+                  我同意本站加密存储我的 SendKey，仅用于定时检查场地空位并向我推送微信提醒；
+                  我理解可以随时在下方删除订阅。
                 </span>
-              </label>
+              </van-checkbox>
+              <p v-if="showConsentError" class="consent-error">{{ consentError }}</p>
             </div>
-            <p v-if="showVenuesError" id="venues-error" class="field-error">{{ venuesError }}</p>
-          </fieldset>
 
-          <div v-if="!subscribed" class="field">
-            <label class="consent">
-              <input v-model="form.consent" type="checkbox" @change="touched.consent = true" />
-              <span>
-                我同意本站加密存储我的 SendKey，仅用于定时检查场地空位并向我推送微信提醒；
-                我理解可以随时在下方删除订阅。
-              </span>
-            </label>
-            <p v-if="showConsentError" class="field-error">{{ consentError }}</p>
-          </div>
+            <div class="actions">
+              <van-button type="primary" block round native-type="submit" :loading="submitting" loading-text="处理中…">
+                {{ subscribed ? '保存修改' : '开启自动提醒' }}
+              </van-button>
+              <van-button plain block round type="primary" :loading="testing" loading-text="发送中…" @click="testPush">
+                发送测试推送
+              </van-button>
+              <van-button v-if="subscribed" plain block round type="danger" @click="removeSubscription">
+                删除订阅
+              </van-button>
+            </div>
+          </van-form>
 
-          <div class="actions">
-            <button class="btn btn-primary" type="submit" :disabled="submitting">
-              {{ submitting ? '处理中…' : subscribed ? '保存修改' : '开启自动提醒' }}
-            </button>
-            <button class="btn btn-secondary" type="button" :disabled="testing" @click="testPush">
-              {{ testing ? '发送中…' : '发送测试推送' }}
-            </button>
-            <template v-if="subscribed">
-              <button class="btn btn-secondary" type="button" :disabled="submitting" @click="toggleEnabled">
-                {{ sub?.enabled ? '暂停提醒' : '恢复提醒' }}
-              </button>
-              <button
-                class="btn btn-ghost"
-                :class="{ 'is-danger': confirmDelete }"
-                type="button"
-                :disabled="submitting"
-                @click="removeSubscription"
-              >
-                {{ confirmDelete ? '确认删除' : '删除订阅' }}
-              </button>
-            </template>
-          </div>
-        </form>
+          <van-popup v-model:show="showTimePicker" position="bottom" round safe-area-inset-bottom>
+            <van-time-picker
+              v-model="pickerValue"
+              :title="pickerTitle"
+              :columns-type="['hour', 'minute']"
+              @confirm="confirmTimePicker"
+              @cancel="showTimePicker = false"
+            />
+          </van-popup>
+        </section>
 
-        <section class="card card-plain" aria-labelledby="about-title">
-          <h2 id="about-title" class="card-title">工作原理与隐私</h2>
-          <ul class="about-list">
-            <li>本站服务端定时检查场地排期，发现符合你条件的可订场次后推送到你的微信，<strong>你不需要运行任何脚本或安装软件</strong>。</li>
-            <li>SendKey 使用 AES-GCM 加密后存入数据库；管理凭证只存哈希，接口不会返回你的 SendKey。</li>
-            <li>换设备或清除浏览器数据后，用同一个 SendKey 重新提交即可找回并管理订阅。</li>
-            <li>每天最多推送 4 条，避免占满 Server酱 免费版 5 条/天的额度。</li>
-            <li>测试环境与生产环境使用完全独立的数据库；测试环境不会真实发出自动推送。</li>
-            <li>本页是第三方工具，不是 Server酱 官方网站。</li>
-          </ul>
+        <section class="section" aria-label="工作原理与隐私">
+          <van-collapse v-model="activeAbout" :border="false" class="about-collapse">
+            <van-collapse-item title="工作原理与隐私" name="about">
+              <ul class="about-list">
+                <li>本站服务端定时检查场地排期，发现符合你条件的可订场次后推送到你的微信，<strong>你不需要运行任何脚本或安装软件</strong>。</li>
+                <li>SendKey 使用 AES-GCM 加密后存入数据库；管理凭证只存哈希，接口不会返回你的 SendKey。</li>
+                <li>换设备或清除浏览器数据后，用同一个 SendKey 重新提交即可找回并管理订阅。</li>
+                <li>每天最多推送 4 条，避免占满 Server酱 免费版 5 条/天的额度。</li>
+                <li>测试环境与生产环境使用完全独立的数据库；测试环境不会真实发出自动推送。</li>
+                <li>本页是第三方工具，不是 Server酱 官方网站。</li>
+              </ul>
+            </van-collapse-item>
+          </van-collapse>
         </section>
       </template>
     </main>
@@ -587,48 +658,48 @@ async function removeSubscription(): Promise<void> {
   color: rgba(255, 255, 255, 0.85);
 }
 
-.env-badge {
-  display: inline-block;
+.env-tag {
+  gap: 0.3125rem;
   margin-right: 0.5rem;
-  padding: 0.125rem 0.5rem;
-  border-radius: 999px;
-  background: #d7f26a;
-  color: #173b12;
-  font-weight: 700;
+  padding: 0.125rem 0.5rem 0.125rem 0.4375rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  vertical-align: 0.0625rem;
 }
 
-.env-badge.is-test {
-  background: #ffd8a8;
-  color: #7a4a08;
+.env-tag.is-test {
+  background: rgba(255, 216, 168, 0.14);
+}
+
+.env-tag.is-prod {
+  background: rgba(215, 242, 106, 0.14);
+}
+
+.env-dot {
+  width: 0.3125rem;
+  height: 0.3125rem;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 0.1875rem rgba(255, 255, 255, 0.14);
 }
 
 .main {
-  padding: 1rem 0.875rem 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.875rem;
+  gap: 1rem;
+  padding: 1rem 0 0;
 }
 
 .card {
   min-width: 0;
+  margin: 0 0.875rem;
   padding: 1.125rem 1rem;
   border: 0.0625rem solid var(--line, #e6ede7);
   border-radius: 1.125rem;
   background: var(--card, #fff);
   box-shadow: 0 0.375rem 1.375rem rgba(12, 55, 39, 0.05);
-}
-
-.card-plain {
-  box-shadow: none;
-  background: rgba(255, 255, 255, 0.7);
-}
-
-.card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
 }
 
 .card-title {
@@ -654,84 +725,6 @@ code {
   font-size: 0.75rem;
 }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.375rem;
-  min-height: 2.75rem;
-  padding: 0.625rem 1rem;
-  border: 0.0625rem solid transparent;
-  border-radius: 0.75rem;
-  font: inherit;
-  font-size: 0.875rem;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: transform 0.12s ease, background 0.12s ease;
-}
-
-.btn:active {
-  transform: translateY(0.0625rem);
-}
-
-.btn:focus-visible,
-.input:focus-visible,
-.venue:focus-within,
-.consent:focus-within,
-input[type='checkbox']:focus-visible {
-  outline: 0.1875rem solid #79b8ff;
-  outline-offset: 0.125rem;
-}
-
-.btn:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
-.btn-primary {
-  width: 100%;
-  background: #d7f26a;
-  color: #173b12;
-}
-
-.btn-primary:hover {
-  background: #cced55;
-}
-
-.btn-secondary {
-  border-color: #cfe0d4;
-  background: #fff;
-  color: var(--green-700, #12654a);
-}
-
-.btn-secondary:hover {
-  background: #f2f8f3;
-}
-
-.btn-ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted, #6d8175);
-  font-weight: 500;
-}
-
-.btn-ghost.is-danger {
-  color: #a3302a;
-  background: #fdf1f0;
-}
-
-.btn-icon {
-  flex: none;
-  min-height: 2.75rem;
-  padding: 0 0.75rem;
-  border-color: #d7e3da;
-  background: #f7faf7;
-  color: var(--green-700, #12654a);
-  font-size: 0.8125rem;
-}
-
 .hint {
   margin: 0.625rem 0 0;
   font-size: 0.75rem;
@@ -744,211 +737,138 @@ input[type='checkbox']:focus-visible {
   color: #8a5a15;
 }
 
-.badge {
-  padding: 0.25rem 0.5625rem;
-  border-radius: 999px;
-  background: #edf6ec;
-  color: var(--green-700, #12654a);
-  font-size: 0.6875rem;
-  overflow-wrap: anywhere;
+.section {
+  min-width: 0;
 }
 
-.summary {
-  margin: 0 0 1.125rem;
-  padding: 0.75rem;
-  border-radius: 0.75rem;
-  background: #f4f8f4;
-}
-
-.summary p {
+.section-head {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
+  align-items: center;
   gap: 0.5rem;
-  margin: 0 0 0.375rem;
-  font-size: 0.75rem;
+  margin: 0 0.875rem 0.5rem;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--green-900, #083124);
+}
+
+.sub-tag {
+  max-width: 100%;
+  height: auto;
+  padding: 0.1875rem 0.5rem;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.status-bar {
+  margin: 0 0.875rem;
+  border-radius: 0.625rem;
+  font-size: 0.8125rem;
+}
+
+.status-bar.is-ok {
+  background: #edf6ec;
+  color: #145a3c;
+}
+
+.status-bar.is-error {
+  background: #fdf1f0;
+  color: #8f2b25;
+}
+
+.status-bar.is-neutral {
+  background: #f1f5f2;
   color: var(--muted, #6d8175);
 }
 
-.summary p:last-child {
-  margin-bottom: 0;
+.loading-card {
+  display: grid;
+  place-items: center;
+  min-height: 8rem;
 }
 
-.summary strong {
-  color: var(--text, #12241c);
+.van-cell-group--inset {
+  box-shadow: 0 0.375rem 1.375rem rgba(12, 55, 39, 0.05);
 }
 
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+.field-help {
+  margin: 0;
+  padding: 0 0.875rem 0.75rem;
+  border-bottom: 1px solid var(--van-border-color, #e6ede7);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--muted, #6d8175);
   overflow-wrap: anywhere;
 }
 
-.field {
-  min-width: 0;
-  min-inline-size: 0;
-  margin: 0 0 1.125rem;
-  padding: 0;
-  border: 0;
+.group-error {
+  margin: 0;
+  padding: 0.375rem 0.875rem 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--van-danger-color, #a3302a);
 }
 
-.field > label:not(.consent),
-.field legend {
+.venue-name {
   display: block;
-  margin-bottom: 0.4375rem;
-  padding: 0;
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: 0.875rem;
   color: var(--text, #12241c);
 }
 
-.key-row {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.input {
-  width: 100%;
-  min-height: 2.75rem;
-  padding: 0.5625rem 0.75rem;
-  border: 0.0625rem solid #d7e3da;
-  border-radius: 0.6875rem;
-  background: #fbfdfb;
-  color: var(--text, #12241c);
-  font: inherit;
-  /* 1rem 是 iOS Safari 不触发聚焦自动放大的下限 */
-  font-size: 1rem;
-}
-
-.input.is-invalid {
-  border-color: #c0524a;
-  background: #fff8f7;
-}
-
-.time-row {
-  display: flex;
-  min-width: 0;
-  gap: 0.625rem;
-}
-
-.time-item {
-  flex: 1 1 0;
-  min-width: 0;
-  font-size: 0.75rem !important;
-  font-weight: 500 !important;
-  color: var(--muted, #6d8175) !important;
-}
-
-.time-item span {
+.venue-hint {
   display: block;
-  margin-bottom: 0.3125rem;
+  margin-top: 0.125rem;
+  font-size: 0.6875rem;
+  color: var(--muted, #6d8175);
 }
 
-.time-item .input {
-  min-width: 0;
-  font-size: 1rem;
+.consent-block {
+  margin: 0.75rem 0.875rem 0;
 }
 
-.venue-list {
-  display: grid;
-  gap: 0.5rem;
-}
-
-.venue,
-.consent {
-  display: flex;
+.consent-checkbox {
   align-items: flex-start;
-  gap: 0.625rem;
-  min-height: 3rem;
-  padding: 0.625rem 0.75rem;
-  border: 0.0625rem solid #e2ebe4;
-  border-radius: 0.75rem;
-  background: #fbfdfb;
-  cursor: pointer;
 }
 
-.venue {
-  align-items: center;
+.consent-checkbox :deep(.van-checkbox__icon) {
+  margin-top: 0.1875rem;
 }
 
-.consent {
-  padding: 0.875rem 1rem;
+.consent-text {
   font-size: 0.75rem;
   line-height: 1.7;
   color: var(--muted, #6d8175);
 }
 
-.venue input,
-.consent input {
-  width: 1.125rem;
-  height: 1.125rem;
-  flex: none;
-  margin-top: 0.125rem;
-  accent-color: var(--green-600, #1a7a5c);
-}
-
-.venue-text {
-  min-width: 0;
-}
-
-.venue-text strong {
-  display: block;
-  font-size: 0.875rem;
-  overflow-wrap: anywhere;
-}
-
-.venue-text small {
-  display: block;
-  margin-top: 0.125rem;
-  font-size: 0.6875rem;
-  color: var(--muted, #6d8175);
-}
-
-.field-help {
-  margin: 0.4375rem 0 0;
+.consent-error {
+  margin: 0.375rem 0 0;
   font-size: 0.75rem;
   line-height: 1.6;
-  color: var(--muted, #6d8175);
-}
-
-.field-error {
-  margin: 0.4375rem 0 0;
-  font-size: 0.75rem;
-  line-height: 1.6;
-  color: #a3302a;
-}
-
-.status {
-  margin: 0;
-  padding: 0.625rem 0.75rem;
-  border-radius: 0.6875rem;
-  font-size: 0.8125rem;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.status.is-ok {
-  background: #edf6ec;
-  color: #145a3c;
-}
-
-.status.is-error {
-  background: #fdf1f0;
-  color: #8f2b25;
-}
-
-.status.is-neutral {
-  background: #f1f5f2;
-  color: var(--muted, #6d8175);
+  color: var(--van-danger-color, #a3302a);
 }
 
 .actions {
   display: grid;
-  gap: 0.5625rem;
+  gap: 0.625rem;
+  margin: 0.875rem 0.875rem 0;
+}
+
+.about-collapse {
+  margin: 0 0.875rem;
+  border: 0.0625rem solid var(--line, #e6ede7);
+  border-radius: 0.875rem;
+  overflow: hidden;
+  background: #fff;
 }
 
 .about-list {
   margin: 0;
   padding-left: 1.125rem;
+  list-style: disc;
   font-size: 0.75rem;
   line-height: 1.85;
   color: var(--muted, #6d8175);
@@ -958,23 +878,25 @@ input[type='checkbox']:focus-visible {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 520px) {
-  /* iOS 的原生 time 输入有较大的最小宽度，窄屏改为上下排列避免撑破卡片 */
-  .time-row {
-    flex-direction: column;
-    gap: 0.75rem;
-  }
+:deep(.cell-value-wrap) {
+  overflow-wrap: anywhere;
+}
 
-  .time-item {
-    width: 100%;
-  }
+:deep(.cell-value-mono) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.van-button:focus-visible,
+.van-checkbox:focus-visible,
+.van-switch:focus-visible,
+:deep(.van-field__control:focus-visible) {
+  outline: 0.1875rem solid #79b8ff;
+  outline-offset: 0.125rem;
 }
 
 @media (max-width: 360px) {
-  .main {
-    padding: 0.875rem 0.625rem 0;
-  }
-
   .card {
     padding: 1rem 0.8125rem;
   }
@@ -982,12 +904,6 @@ input[type='checkbox']:focus-visible {
   .hero {
     padding-left: 1rem;
     padding-right: 1rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .btn {
-    transition: none;
   }
 }
 </style>
