@@ -791,7 +791,7 @@ input[type='checkbox']:focus-visible {
   border: 0;
 }
 
-.field > label,
+.field > label:not(.consent),
 .field legend {
   display: block;
   margin-bottom: 0.4375rem;
@@ -871,6 +871,7 @@ input[type='checkbox']:focus-visible {
 }
 
 .consent {
+  padding: 0.875rem 1rem;
   font-size: 0.75rem;
   line-height: 1.7;
   color: var(--muted, #6d8175);
