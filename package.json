@@ -4,20 +4,26 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "data": "node scripts/fetch-data.mjs",
-    "dev": "npm run data && vite",
-    "build": "npm run data && vite build",
-    "preview": "vite preview",
-    "deploy": "npm run build && wrangler pages deploy dist --project-name tennis-court-h5 --branch main"
+    "dev": "nuxt dev",
+    "build": "nuxt build",
+    "generate": "nuxt generate",
+    "postinstall": "nuxt prepare",
+    "typecheck": "nuxt typecheck",
+    "preview": "nuxt build && wrangler dev --env dev --test-scheduled",
+    "deploy": "nuxt build && wrangler deploy --env=\"\"",
+    "deploy:dev": "nuxt build && wrangler deploy --env dev",
+    "cf-typegen": "wrangler types",
+    "d1:setup": "node scripts/setup-d1.mjs",
+    "d1:local": "wrangler d1 migrations apply tennis-court-h5-dev --local --env dev -y --persist-to .wrangler/state",
+    "d1:dev": "wrangler d1 migrations apply tennis-court-h5-dev --remote --env dev -y",
+    "d1:prod": "wrangler d1 migrations apply tennis-court-h5-prod --remote --env=\"\" -y"
   },
   "dependencies": {
-    "node-forge": "^1.4.4",
-    "pinia": "^2.2.6",
-    "vue": "^3.5.13"
+    "nuxt": "^4.7.1"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^5.2.1",
-    "vite": "^5.4.11",
-    "wrangler": "^4.170.0"
+    "typescript": "^6.0.3",
+    "vue-tsc": "^3.4.1",
+    "wrangler": "^4.172.0"
   }
 }

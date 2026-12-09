@@ -7,3 +7,8 @@ public/data
 .env.local
 .DS_Store
 npm-debug.log*
+.watch-state.json*
+.dev.vars
+.nuxt
+.output
+.data
