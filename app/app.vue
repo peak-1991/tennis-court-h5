@@ -535,15 +535,15 @@ async function removeSubscription(): Promise<void> {
 .page {
   min-height: 100vh;
   min-height: 100dvh;
-  padding-bottom: 32px;
-  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: 2rem;
+  padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
 }
 
 .hero {
-  padding: calc(22px + env(safe-area-inset-top)) 20px 26px;
-  border-radius: 0 0 28px 28px;
+  padding: calc(1.375rem + env(safe-area-inset-top)) 1.25rem 1.625rem;
+  border-radius: 0 0 1.75rem 1.75rem;
   background:
-    radial-gradient(320px 180px at 88% -20%, rgba(215, 242, 106, 0.22), transparent 70%),
+    radial-gradient(20rem 11.25rem at 88% -20%, rgba(215, 242, 106, 0.22), transparent 70%),
     linear-gradient(150deg, #083124 0%, #105540 58%, #0b3d2e 100%);
   color: #fff;
 }
@@ -551,12 +551,12 @@ async function removeSubscription(): Promise<void> {
 .hero-row {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 0.875rem;
 }
 
 .ball {
-  width: 46px;
-  height: 46px;
+  width: 2.875rem;
+  height: 2.875rem;
   flex: none;
 }
 
@@ -566,31 +566,31 @@ async function removeSubscription(): Promise<void> {
 
 .hero h1 {
   margin: 0;
-  font-size: 21px;
+  font-size: 1.3125rem;
   line-height: 1.35;
 }
 
 .hero-text p {
-  margin: 5px 0 0;
-  font-size: 13px;
+  margin: 0.3125rem 0 0;
+  font-size: 0.8125rem;
   color: rgba(255, 255, 255, 0.78);
   overflow-wrap: anywhere;
 }
 
 .hero-note {
-  margin: 18px 0 0;
-  padding: 9px 12px;
-  border-radius: 10px;
+  margin: 1.125rem 0 0;
+  padding: 0.5625rem 0.75rem;
+  border-radius: 0.625rem;
   background: rgba(255, 255, 255, 0.1);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.7;
   color: rgba(255, 255, 255, 0.85);
 }
 
 .env-badge {
   display: inline-block;
-  margin-right: 8px;
-  padding: 2px 8px;
+  margin-right: 0.5rem;
+  padding: 0.125rem 0.5rem;
   border-radius: 999px;
   background: #d7f26a;
   color: #173b12;
@@ -603,17 +603,17 @@ async function removeSubscription(): Promise<void> {
 }
 
 .main {
-  padding: 16px 14px 0;
+  padding: 1rem 0.875rem 0;
   display: grid;
-  gap: 14px;
+  gap: 0.875rem;
 }
 
 .card {
-  padding: 18px 16px;
-  border: 1px solid var(--line, #e6ede7);
-  border-radius: 18px;
+  padding: 1.125rem 1rem;
+  border: 0.0625rem solid var(--line, #e6ede7);
+  border-radius: 1.125rem;
   background: var(--card, #fff);
-  box-shadow: 0 6px 22px rgba(12, 55, 39, 0.05);
+  box-shadow: 0 0.375rem 1.375rem rgba(12, 55, 39, 0.05);
 }
 
 .card-plain {
@@ -626,43 +626,43 @@ async function removeSubscription(): Promise<void> {
   flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 0.5rem;
 }
 
 .card-title {
-  margin: 0 0 10px;
-  font-size: 16px;
+  margin: 0 0 0.625rem;
+  font-size: 1rem;
   font-weight: 700;
   color: var(--green-900, #083124);
 }
 
 .card-desc {
-  margin: 0 0 14px;
-  font-size: 13px;
+  margin: 0 0 0.875rem;
+  font-size: 0.8125rem;
   line-height: 1.7;
   color: var(--muted, #6d8175);
   overflow-wrap: anywhere;
 }
 
 code {
-  padding: 1px 5px;
-  border-radius: 5px;
+  padding: 0.0625rem 0.3125rem;
+  border-radius: 0.3125rem;
   background: #eef4ef;
   color: var(--green-700, #12654a);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 10px 16px;
-  border: 1px solid transparent;
-  border-radius: 12px;
+  gap: 0.375rem;
+  min-height: 2.75rem;
+  padding: 0.625rem 1rem;
+  border: 0.0625rem solid transparent;
+  border-radius: 0.75rem;
   font: inherit;
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
@@ -671,7 +671,7 @@ code {
 }
 
 .btn:active {
-  transform: translateY(1px);
+  transform: translateY(0.0625rem);
 }
 
 .btn:focus-visible,
@@ -679,8 +679,8 @@ code {
 .venue:focus-within,
 .consent:focus-within,
 input[type='checkbox']:focus-visible {
-  outline: 3px solid #79b8ff;
-  outline-offset: 2px;
+  outline: 0.1875rem solid #79b8ff;
+  outline-offset: 0.125rem;
 }
 
 .btn:disabled {
@@ -722,17 +722,17 @@ input[type='checkbox']:focus-visible {
 
 .btn-icon {
   flex: none;
-  min-height: 44px;
-  padding: 0 12px;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
   border-color: #d7e3da;
   background: #f7faf7;
   color: var(--green-700, #12654a);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .hint {
-  margin: 10px 0 0;
-  font-size: 12px;
+  margin: 0.625rem 0 0;
+  font-size: 0.75rem;
   line-height: 1.65;
   color: var(--muted, #6d8175);
   overflow-wrap: anywhere;
@@ -743,18 +743,18 @@ input[type='checkbox']:focus-visible {
 }
 
 .badge {
-  padding: 4px 9px;
+  padding: 0.25rem 0.5625rem;
   border-radius: 999px;
   background: #edf6ec;
   color: var(--green-700, #12654a);
-  font-size: 11px;
+  font-size: 0.6875rem;
   overflow-wrap: anywhere;
 }
 
 .summary {
-  margin: 0 0 18px;
-  padding: 12px;
-  border-radius: 12px;
+  margin: 0 0 1.125rem;
+  padding: 0.75rem;
+  border-radius: 0.75rem;
   background: #f4f8f4;
 }
 
@@ -762,9 +762,9 @@ input[type='checkbox']:focus-visible {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 8px;
-  margin: 0 0 6px;
-  font-size: 12px;
+  gap: 0.5rem;
+  margin: 0 0 0.375rem;
+  font-size: 0.75rem;
   color: var(--muted, #6d8175);
 }
 
@@ -782,7 +782,7 @@ input[type='checkbox']:focus-visible {
 }
 
 .field {
-  margin: 0 0 18px;
+  margin: 0 0 1.125rem;
   padding: 0;
   border: 0;
 }
@@ -790,29 +790,29 @@ input[type='checkbox']:focus-visible {
 .field > label,
 .field legend {
   display: block;
-  margin-bottom: 7px;
+  margin-bottom: 0.4375rem;
   padding: 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--text, #12241c);
 }
 
 .key-row {
   display: flex;
-  gap: 8px;
+  gap: 0.5rem;
 }
 
 .input {
   width: 100%;
-  min-height: 44px;
-  padding: 9px 12px;
-  border: 1px solid #d7e3da;
-  border-radius: 11px;
+  min-height: 2.75rem;
+  padding: 0.5625rem 0.75rem;
+  border: 0.0625rem solid #d7e3da;
+  border-radius: 0.6875rem;
   background: #fbfdfb;
   color: var(--text, #12241c);
   font: inherit;
-  /* 16px 是 iOS Safari 不触发聚焦自动放大的下限 */
-  font-size: 16px;
+  /* 1rem 是 iOS Safari 不触发聚焦自动放大的下限 */
+  font-size: 1rem;
 }
 
 .input.is-invalid {
@@ -822,40 +822,40 @@ input[type='checkbox']:focus-visible {
 
 .time-row {
   display: flex;
-  gap: 10px;
+  gap: 0.625rem;
 }
 
 .time-item {
   flex: 1 1 0;
   min-width: 0;
-  font-size: 12px !important;
+  font-size: 0.75rem !important;
   font-weight: 500 !important;
   color: var(--muted, #6d8175) !important;
 }
 
 .time-item span {
   display: block;
-  margin-bottom: 5px;
+  margin-bottom: 0.3125rem;
 }
 
 .time-item .input {
-  font-size: 16px;
+  font-size: 1rem;
 }
 
 .venue-list {
   display: grid;
-  gap: 8px;
+  gap: 0.5rem;
 }
 
 .venue,
 .consent {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  min-height: 48px;
-  padding: 10px 12px;
-  border: 1px solid #e2ebe4;
-  border-radius: 12px;
+  gap: 0.625rem;
+  min-height: 3rem;
+  padding: 0.625rem 0.75rem;
+  border: 0.0625rem solid #e2ebe4;
+  border-radius: 0.75rem;
   background: #fbfdfb;
   cursor: pointer;
 }
@@ -865,17 +865,17 @@ input[type='checkbox']:focus-visible {
 }
 
 .consent {
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.7;
   color: var(--muted, #6d8175);
 }
 
 .venue input,
 .consent input {
-  width: 18px;
-  height: 18px;
+  width: 1.125rem;
+  height: 1.125rem;
   flex: none;
-  margin-top: 2px;
+  margin-top: 0.125rem;
   accent-color: var(--green-600, #1a7a5c);
 }
 
@@ -885,36 +885,36 @@ input[type='checkbox']:focus-visible {
 
 .venue-text strong {
   display: block;
-  font-size: 14px;
+  font-size: 0.875rem;
   overflow-wrap: anywhere;
 }
 
 .venue-text small {
   display: block;
-  margin-top: 2px;
-  font-size: 11px;
+  margin-top: 0.125rem;
+  font-size: 0.6875rem;
   color: var(--muted, #6d8175);
 }
 
 .field-help {
-  margin: 7px 0 0;
-  font-size: 12px;
+  margin: 0.4375rem 0 0;
+  font-size: 0.75rem;
   line-height: 1.6;
   color: var(--muted, #6d8175);
 }
 
 .field-error {
-  margin: 7px 0 0;
-  font-size: 12px;
+  margin: 0.4375rem 0 0;
+  font-size: 0.75rem;
   line-height: 1.6;
   color: #a3302a;
 }
 
 .status {
   margin: 0;
-  padding: 10px 12px;
-  border-radius: 11px;
-  font-size: 13px;
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.6875rem;
+  font-size: 0.8125rem;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -936,13 +936,13 @@ input[type='checkbox']:focus-visible {
 
 .actions {
   display: grid;
-  gap: 9px;
+  gap: 0.5625rem;
 }
 
 .about-list {
   margin: 0;
-  padding-left: 18px;
-  font-size: 12px;
+  padding-left: 1.125rem;
+  font-size: 0.75rem;
   line-height: 1.85;
   color: var(--muted, #6d8175);
 }
@@ -953,16 +953,16 @@ input[type='checkbox']:focus-visible {
 
 @media (max-width: 360px) {
   .main {
-    padding: 14px 10px 0;
+    padding: 0.875rem 0.625rem 0;
   }
 
   .card {
-    padding: 16px 13px;
+    padding: 1rem 0.8125rem;
   }
 
   .hero {
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: 1rem;
+    padding-right: 1rem;
   }
 }
 
