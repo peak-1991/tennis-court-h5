@@ -605,10 +605,12 @@ async function removeSubscription(): Promise<void> {
 .main {
   padding: 1rem 0.875rem 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.875rem;
 }
 
 .card {
+  min-width: 0;
   padding: 1.125rem 1rem;
   border: 0.0625rem solid var(--line, #e6ede7);
   border-radius: 1.125rem;
@@ -782,6 +784,8 @@ input[type='checkbox']:focus-visible {
 }
 
 .field {
+  min-width: 0;
+  min-inline-size: 0;
   margin: 0 0 1.125rem;
   padding: 0;
   border: 0;
@@ -822,6 +826,7 @@ input[type='checkbox']:focus-visible {
 
 .time-row {
   display: flex;
+  min-width: 0;
   gap: 0.625rem;
 }
 
@@ -839,6 +844,7 @@ input[type='checkbox']:focus-visible {
 }
 
 .time-item .input {
+  min-width: 0;
   font-size: 1rem;
 }
 
@@ -949,6 +955,18 @@ input[type='checkbox']:focus-visible {
 
 .about-list li {
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+  /* iOS 的原生 time 输入有较大的最小宽度，窄屏改为上下排列避免撑破卡片 */
+  .time-row {
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .time-item {
+    width: 100%;
+  }
 }
 
 @media (max-width: 360px) {
