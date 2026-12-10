@@ -1,4 +1,4 @@
-/** 前后端共享类型：Cloudflare 绑定、订阅数据、排期数据 */
+/** 前后端共享类型：Cloudflare 绑定、排期数据 */
 
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
@@ -16,81 +16,27 @@ export interface D1Database {
 export interface CloudflareEnv {
   DB: D1Database;
   ASSETS?: unknown;
-  SENDKEY_ENC_KEY?: string;
+  /** 群机器人 Webhook：所有提醒统一推送到这个飞书群 */
+  FEISHU_WEBHOOK?: string;
+  /** 机器人开启「签名校验」时必填 */
+  FEISHU_WEBHOOK_SECRET?: string;
   DONGXIN_PRIVATE_KEY?: string;
   ENV_NAME?: string;
-  REF_URL?: string;
-  MAX_PUSH_PER_DAY?: string;
+  /** 每天放出第 4 天排期的时间，格式 HH:MM */
   OPEN_AT?: string;
   DRY_RUN?: string;
+  /** 监控的场馆 key，逗号分隔；留空表示全部 */
+  WATCH_VENUES?: string;
+  /** 监控时段起止，格式 HH:MM */
+  WATCH_START?: string;
+  WATCH_END?: string;
 }
 
-/** subscriptions 表完整行 */
-export interface SubscriptionRow {
-  id: string;
-  token_hash: string;
-  sendkey_hash: string;
-  sendkey_enc: string;
-  sendkey_iv: string;
-  sendkey_hint: string;
-  venues: string;
-  start_time: string;
-  end_time: string;
-  open_at: string;
-  enabled: number;
-  created_at: string;
-  updated_at: string;
-  last_push_at: string | null;
-  push_count_day: string | null;
-  push_count_today: number;
-  last_open_push_day: string | null;
-  /** slot 状态摘要，未变化时跳过 slot_state 的逐行读取 */
-  state_hash: string | null;
-}
-
-/** publicSubscription 需要的最小字段（新建订阅时也能构造） */
-export interface SubscriptionViewInput {
-  id: string;
-  sendkey_hint: string;
-  venues: string;
-  start_time: string;
-  end_time: string;
-  open_at: string;
-  enabled: number | boolean;
-  created_at: string;
-  updated_at: string;
-  last_push_at?: string | null;
-  push_count_today?: number;
-}
-
+/** 服务端固定的监控配置 */
 export interface WatchConfig {
-  sendKey: string;
-  start: string;
-  end: string;
-  openAt: string;
-  venues: string[];
-  enabled: number;
-}
-
-/** 返回给浏览器的订阅视图，绝不包含 SendKey */
-export interface SubscriptionView {
-  env: string;
-  id: string;
-  hint: string;
   venues: string[];
   start: string;
   end: string;
-  openAt: string;
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-  lastPushAt: string;
-  pushCountToday: number;
-}
-
-export interface SubscriptionCreated extends SubscriptionView {
-  token: string;
-  recovered: boolean;
 }
 
 export interface Slot {
@@ -105,15 +51,6 @@ export interface Court {
   name: string;
   step: number;
   slots: Slot[];
-}
-
-export interface FreeSlot {
-  venue: string;
-  date: string;
-  court: string;
-  start: string;
-  end: string;
-  price: number;
 }
 
 export interface Venue {

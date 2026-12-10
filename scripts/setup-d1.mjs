@@ -1,8 +1,8 @@
 /*
- * 一键初始化 Cloudflare D1：
- *  1. 创建（或复用）dev / prod 两个数据库
+ * 一键初始化 Cloudflare D1（只有生产库 tennis-court-h5-prod）：
+ *  1. 创建（或复用）生产数据库
  *  2. 把 database_id 回填到 wrangler.jsonc
- *  3. 对两个库应用 migrations
+ *  3. 应用 migrations
  *
  * 前置：先运行 `npx wrangler login`。
  * 本脚本不会输出任何 secret。
@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const configPath = 'wrangler.jsonc';
-const dbNames = { prod: 'tennis-court-h5-prod', dev: 'tennis-court-h5-dev' };
+const dbName = 'tennis-court-h5-prod';
 
 /* 直接调用本地安装的 wrangler 入口，避免 Windows 上 npx.cmd 的 shell 兼容问题 */
 const wranglerPkgPath = require.resolve('wrangler/package.json');
@@ -72,42 +72,30 @@ function ensureDatabase(name) {
 }
 
 /* 按 database_name 定位同一块里的 database_id，重复运行也安全 */
-function writeDatabaseId(text, dbName, id) {
+function writeDatabaseId(text, name, id) {
   const pattern = new RegExp(
-    `("database_name"\\s*:\\s*"${dbName}"[\\s\\S]*?"database_id"\\s*:\\s*")[^"]+(")`
+    `("database_name"\\s*:\\s*"${name}"[\\s\\S]*?"database_id"\\s*:\\s*")[^"]+(")`
   );
   const next = text.replace(pattern, `$1${id}$2`);
-  if (next === text) throw new Error(`未能在 wrangler.jsonc 中找到 ${dbName} 的 database_id 字段`);
+  if (next === text) throw new Error(`未能在 wrangler.jsonc 中找到 ${name} 的 database_id 字段`);
   return next;
 }
 
 assertLoggedIn();
 console.log('检查 / 创建 D1 数据库…');
 
-const ids = {
-  prod: ensureDatabase(dbNames.prod),
-  dev: ensureDatabase(dbNames.dev),
-};
-
+const id = ensureDatabase(dbName);
 let config = fs.readFileSync(configPath, 'utf8');
-config = writeDatabaseId(config, dbNames.prod, ids.prod);
-config = writeDatabaseId(config, dbNames.dev, ids.dev);
+config = writeDatabaseId(config, dbName, id);
 fs.writeFileSync(configPath, config, 'utf8');
 console.log('已将 database_id 写入 wrangler.jsonc');
 
 console.log('\n应用远程迁移…');
-/* 顶层是 prod，dev 需要显式 --env dev */
-runWrangler(
-  ['d1', 'migrations', 'apply', dbNames.dev, '--remote', '--env', 'dev', '-y'],
-  { inherit: true }
-);
-runWrangler(['d1', 'migrations', 'apply', dbNames.prod, '--remote', '-y'], {
-  inherit: true,
-});
+runWrangler(['d1', 'migrations', 'apply', dbName, '--remote', '-y'], { inherit: true });
 
 console.log('\nD1 初始化完成。接下来：');
-console.log('  npx wrangler secret put SENDKEY_ENC_KEY                    # prod（默认环境，上线用）');
-console.log('  npx wrangler secret put SENDKEY_ENC_KEY --env dev          # dev（本地/测试）');
-console.log('  npm run deploy                                              # 上线（默认 prod）');
-console.log('  npm run d1:local                                            # 本地 dev 库建表');
-console.log('  本地调试直接用 npm run dev，走 dev 库，不会动生产数据。');
+console.log('  npx wrangler secret put FEISHU_WEBHOOK          # 群机器人 Webhook');
+console.log('  npx wrangler secret put FEISHU_WEBHOOK_SECRET   # 签名校验密钥（未开启可跳过）');
+console.log('  npm run deploy                                  # 上线');
+console.log('  npm run d1:local                                # 本地副本建表');
+console.log('  本地调试直接用 npm run dev 或 npm run preview，只读写本地副本。');
