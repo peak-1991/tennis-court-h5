@@ -300,9 +300,9 @@ function buildMessage(
     }
   }
 
-  lines.push(`[立即去订场](${VENUES[0]?.bookUrl ?? ''})`);
+  lines.push('[打开微信](weixin://)');
   lines.push('');
-  lines.push('请在微信内打开 · 实际可订情况以订场页为准');
+  lines.push('请在微信中打开订场页 · 实际可订情况以订场页为准');
 
   return { title, body: lines.join('\n') };
 }
