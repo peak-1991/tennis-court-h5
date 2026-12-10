@@ -18,6 +18,10 @@ import { bindingsFromTask } from './cloudflare';
  *
  * 首次订阅只建立状态基线，不把存量空位全量推一遍；
  * 连续 30 分钟切片合并成一个时段区间，避免把一片场地的 8 个半小时当成 8 个场次。
+ *
+ * slot_state 只记录每个 slot 的当前状态，用于检测状态跳变：
+ *  - 只有状态真正变化的行才写库，空位没变化时本轮 0 行写入；
+ *  - 状态在推送之前落库，推送失败/达到上限也不会在下一轮重复推送同一批时段。
  */
 
 const CN_OFFSET_MS = 8 * 60 * 60 * 1000;
@@ -25,6 +29,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const BURST_WINDOW_SEC = 150;
 const BURST_ROUNDS = 5;
 const BURST_GAP_MS = 5000;
+/* 放场日报只在放场时间之后的这个窗口内推送，错过就等第二天 */
+const OPEN_REPORT_WINDOW_SEC = 30 * 60;
 const MAX_LINES_PER_VENUE = 8;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -87,11 +93,6 @@ function cnDateKey(offsetDays = 0): string {
   const now = cnNow();
   const base = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   return new Date(base + offsetDays * DAY_MS).toISOString().slice(0, 10);
-}
-
-function cnDayStartIso(): string {
-  const [year = 1970, month = 1, day = 1] = cnDateKey().split('-').map(Number);
-  return new Date(Date.UTC(year, month - 1, day) - CN_OFFSET_MS).toISOString();
 }
 
 function buildDates(): string[] {
@@ -323,22 +324,55 @@ async function send(
   return true;
 }
 
-async function persistState(env: CloudflareEnv, subId: string, slots: Map<string, SlotMeta>, now: string): Promise<void> {
-  const statements: D1PreparedStatement[] = [
-    env.DB.prepare('DELETE FROM slot_state WHERE subscription_id = ? AND updated_at < ?').bind(
-      subId,
-      cnDayStartIso()
-    ),
-  ];
-  for (const [key, meta] of slots) {
+function slotKeyDate(key: string): string {
+  return key.split('|')[1] ?? '';
+}
+
+/*
+ * 只把「新增」或「状态变化」的 slot 写进 slot_state：
+ *  - 状态没变 -> 不写，常规轮询在空位没有变化时是 0 行写入；
+ *  - 本轮抓取过的日期里消失的 slot -> 删除（场地/时段调整）；
+ *  - 超出 4 天窗口的旧日期 -> 删除（跨天清理）；
+ *  - 放场窗口只抓了第 4 天，其他日期的行这一轮没有观察数据，保留不动。
+ */
+async function persistState(
+  env: CloudflareEnv,
+  subId: string,
+  observed: Map<string, SlotMeta>,
+  prev: Map<string, string>,
+  fetchedDates: Set<string>,
+  windowDates: Set<string>,
+  now: string
+): Promise<number> {
+  const statements: D1PreparedStatement[] = [];
+  let changed = 0;
+
+  for (const [key, meta] of observed) {
+    if (prev.get(key) === meta.status) continue;
     statements.push(
       env.DB.prepare(
-        `INSERT OR REPLACE INTO slot_state (subscription_id, slot_key, status, updated_at)
-         VALUES (?, ?, ?, ?)`
+        `INSERT INTO slot_state (subscription_id, slot_key, status, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(subscription_id, slot_key)
+         DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`
       ).bind(subId, key, meta.status, now)
     );
+    changed += 1;
   }
+
+  for (const key of prev.keys()) {
+    if (observed.has(key)) continue;
+    const date = slotKeyDate(key);
+    if (windowDates.has(date) && !fetchedDates.has(date)) continue;
+    statements.push(
+      env.DB.prepare('DELETE FROM slot_state WHERE subscription_id = ? AND slot_key = ?').bind(subId, key)
+    );
+    changed += 1;
+  }
+
+  if (!statements.length) return 0;
   await env.DB.batch(statements);
+  return changed;
 }
 
 async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
@@ -350,6 +384,13 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   const subscriptions = (
     await env.DB.prepare('SELECT * FROM subscriptions WHERE enabled = 1').all<SubscriptionRow>()
   ).results;
+
+  /* 删除订阅时接口已经会清状态行；这里每小时兜底一次，防止历史漏删的数据一直堆在表里 */
+  if (cnSecondsOfDay() % 3600 < 60) {
+    await env.DB.prepare(
+      'DELETE FROM slot_state WHERE subscription_id NOT IN (SELECT id FROM subscriptions)'
+    ).run();
+  }
   if (!subscriptions.length) return;
 
   const today = cnDateKey();
@@ -357,6 +398,8 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   const openDate = allDates[3] ?? allDates[allDates.length - 1] ?? today;
   /* 放场窗口只查第 4 天，减少上游请求；常规轮查全部 4 天以检测状态变化 */
   const dates = burst ? [openDate] : allDates;
+  const fetchedDates = new Set(dates);
+  const windowDates = new Set(allDates);
   const pairs = new Set<string>();
   for (const sub of subscriptions) {
     const allowed = new Set<string>(JSON.parse(sub.venues || '[]') as string[]);
@@ -371,57 +414,72 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   const now = new Date(nowMs).toISOString();
   const maxPush = Number(env.MAX_PUSH_PER_DAY) || 4;
   const dryRun = env.DRY_RUN === 'true';
+  const openSec = parseHHMM(env.OPEN_AT || '12:00');
+  /* 放场日报只在放场时间之后的一小段时间内推送，避免在放场前先推一份空日报 */
+  const sinceOpen = (cnSecondsOfDay() - openSec + 86400) % 86400;
+  const inReportWindow = sinceOpen <= OPEN_REPORT_WINDOW_SEC;
   let openPushed = 0;
   let changePushed = 0;
   let baselines = 0;
+  let stateWrites = 0;
 
   for (const sub of subscriptions) {
-    const observed = observe(sub, cache, dates, nowMs, openDate);
-    /* 有排期抓取失败时不动快照，否则失败会被记成「不可订」，恢复时误报 */
-    if (observed.failed > 0) continue;
+    try {
+      const observed = observe(sub, cache, dates, nowMs, openDate);
+      /* 有排期抓取失败时不动快照，否则失败会被记成「不可订」，恢复时误报 */
+      if (observed.failed > 0) continue;
 
-    const prevRows = (
-      await env.DB.prepare('SELECT slot_key, status FROM slot_state WHERE subscription_id = ?')
-        .bind(sub.id)
-        .all<SlotStateRow>()
-    ).results;
-    const prev = new Map<string, string>(prevRows.map((row) => [row.slot_key, row.status]));
-    const isBaseline = prev.size === 0;
+      const prevRows = (
+        await env.DB.prepare('SELECT slot_key, status FROM slot_state WHERE subscription_id = ?')
+          .bind(sub.id)
+          .all<SlotStateRow>()
+      ).results;
+      const prev = new Map<string, string>(prevRows.map((row) => [row.slot_key, row.status]));
+      const isBaseline = prev.size === 0;
 
-    /* 事件 A：12:00 放场日报，每订阅每天一次 */
-    if (burst && sub.last_open_push_day !== today && observed.hasOpenDaySlots) {
-      const ranges = mergeRanges(observed.slots).filter((range) => range.date === openDate);
-      const ok = await send(env, sub, buildMessage('open', ranges, sub, openDate), dryRun, today, maxPush);
-      if (ok) {
+      /* 事件 B 的候选：上一轮不可订、这一轮可订 */
+      const transitions: string[] = [];
+      if (!isBaseline) {
+        for (const [key, meta] of observed.slots) {
+          if (meta.status === 'free' && prev.get(key) === 'unavailable') transitions.push(key);
+        }
+      }
+
+      /*
+       * 先把新状态落库，再推送：
+       * 推送失败、达到每日上限或中途异常时，下一轮不会把同一批时段再次判定为「新释放」，
+       * 从根上避免同一分钟级重复推送。
+       */
+      stateWrites += await persistState(env, sub.id, observed.slots, prev, fetchedDates, windowDates, now);
+
+      /* 事件 A：放场日报，每订阅每天一次 */
+      if (inReportWindow && sub.last_open_push_day !== today && observed.hasOpenDaySlots) {
+        /* 先占位再发送，保证同一份日报最多只发一次 */
         await env.DB.prepare('UPDATE subscriptions SET last_open_push_day = ? WHERE id = ?').bind(today, sub.id).run();
-        openPushed += 1;
+        const ranges = mergeRanges(observed.slots).filter((range) => range.date === openDate);
+        if (await send(env, sub, buildMessage('open', ranges, sub, openDate), dryRun, today, maxPush)) {
+          openPushed += 1;
+        }
       }
-    }
 
-    /* 事件 B：不可订 → 可订（首次只建基线；放场窗口由事件 A 覆盖，不重复推） */
-    const transitions: string[] = [];
-    if (!isBaseline) {
-      for (const [key, meta] of observed.slots) {
-        if (meta.status === 'free' && prev.get(key) === 'unavailable') transitions.push(key);
+      /* 事件 B：不可订 → 可订（首次只建基线；放场窗口由事件 A 覆盖，不重复推） */
+      if (isBaseline) {
+        baselines += 1;
+      } else if (!burst && transitions.length > 0) {
+        const ranges = mergeRanges(observed.slots, new Set(transitions));
+        if (await send(env, sub, buildMessage('change', ranges, sub, openDate), dryRun, today, maxPush)) {
+          changePushed += 1;
+        }
       }
+    } catch (err) {
+      console.error(`[scheduler] 订阅 ${sub.id} 处理失败: ${errorMessage(err)}`);
     }
-
-    if (isBaseline) {
-      baselines += 1;
-    } else if (!burst && transitions.length > 0) {
-      const ranges = mergeRanges(observed.slots, new Set(transitions));
-      const ok = await send(env, sub, buildMessage('change', ranges, sub, openDate), dryRun, today, maxPush);
-      if (!ok) continue; /* 推送失败则保留旧快照，下一轮重试 */
-      changePushed += 1;
-    }
-
-    await persistState(env, sub.id, observed.slots, now);
   }
 
   console.log(
     `[scheduler] ${env.ENV_NAME || 'local'} · ${dryRun ? 'DRY-RUN' : 'LIVE'} · ` +
       `${subscriptions.length} 订阅 · ${pairs.size} 排期 · ${burst ? '放场窗口' : '常规'} · ` +
-      `放场 ${openPushed} · 释放 ${changePushed} · 建基线 ${baselines}`
+      `放场 ${openPushed} · 释放 ${changePushed} · 建基线 ${baselines} · 状态写入 ${stateWrites}`
   );
 }
 
