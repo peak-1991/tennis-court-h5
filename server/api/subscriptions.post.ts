@@ -45,7 +45,8 @@ export default defineEventHandler(async (event) => {
     /* 重新提交同一个 SendKey 即可在换设备后找回管理权 */
     await env.DB.prepare(
       `UPDATE subscriptions SET token_hash = ?, sendkey_enc = ?, sendkey_iv = ?, sendkey_hint = ?,
-       venues = ?, start_time = ?, end_time = ?, open_at = ?, enabled = ?, updated_at = ?
+       venues = ?, start_time = ?, end_time = ?, open_at = ?, enabled = ?, updated_at = ?,
+       state_hash = NULL
        WHERE id = ?`
     )
       .bind(tokenHash, ciphertext, iv, hint, venues, value.start, value.end, value.openAt, value.enabled, now, id)

@@ -44,6 +44,8 @@ export interface SubscriptionRow {
   push_count_day: string | null;
   push_count_today: number;
   last_open_push_day: string | null;
+  /** slot 状态摘要，未变化时跳过 slot_state 的逐行读取 */
+  state_hash: string | null;
 }
 
 /** publicSubscription 需要的最小字段（新建订阅时也能构造） */
