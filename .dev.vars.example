@@ -1,4 +1,8 @@
-# 本地开发密钥模板：复制为 .dev.vars 后填入随机值（该文件已被 git 忽略）
-# 生成命令：node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
-# 注意：测试与生产环境请用 wrangler secret 分别设置，不要复用本地密钥
-SENDKEY_ENC_KEY=REPLACE_WITH_RANDOM_32_BYTE_BASE64
+# 本地开发变量模板：复制为 .dev.vars 后填入真实值（该文件已被 git 忽略）
+# FEISHU_WEBHOOK：飞书群自定义机器人的 Webhook 地址
+# FEISHU_WEBHOOK_SECRET：机器人开启「签名校验」时填它的密钥；没开启则留空或删除这一行
+# 注意：线上请用 wrangler secret 设置同名变量，不要复用本地值
+FEISHU_WEBHOOK=REPLACE_WITH_FEISHU_BOT_WEBHOOK
+FEISHU_WEBHOOK_SECRET=REPLACE_WITH_FEISHU_BOT_SECRET
+# 本地固定 dry-run，避免误发到真实飞书群；需要真发时改成 false
+DRY_RUN=true

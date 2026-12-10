@@ -2,7 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "tennis-court-h5",
 
-  // Nuxt / Nitro cloudflare_module 产物：页面、API、定时任务都在同一个 Worker 里
+  // Nuxt / Nitro cloudflare_module 产物：健康检查与定时任务都在同一个 Worker 里
   "main": ".output/server/index.mjs",
   "assets": { "directory": ".output/public", "binding": "ASSETS" },
   "compatibility_date": "2026-12-06",
@@ -12,16 +12,16 @@
   // 定时触发器；实际处理逻辑在 server/plugins/scheduled.ts 的 cloudflare:scheduled hook
   "triggers": { "crons": ["* * * * *"] },
 
-  // ===== 默认环境 = 生产 =====
-  // 顶层即线上：`npm run deploy`、Cloudflare Workers Builds 等不带 --env 的部署
-  // 都会绑定 prod 库，避免线上误连测试数据。
+  // 只有一个环境：生产。
+  // 本地 `wrangler dev` / `nuxt dev` 使用同名 D1 的本地副本，不会读写线上数据。
   // database_id 由 `npm run d1:setup` 创建并回填；换 Cloudflare 账号时重跑即可。
   "vars": {
     "ENV_NAME": "production",
-    "REF_URL": "https://sct.ftqq.com/",
-    "MAX_PUSH_PER_DAY": "4",
     "OPEN_AT": "12:00",
-    "DRY_RUN": "false"
+    "DRY_RUN": "false",
+    "WATCH_VENUES": "binjiang,tennis-center",
+    "WATCH_START": "18:00",
+    "WATCH_END": "22:00"
   },
   "d1_databases": [
     {
@@ -30,30 +30,5 @@
       "database_id": "6b363933-ef90-4cc1-bd96-ec46a36f6b3d",
       "migrations_dir": "migrations"
     }
-  ],
-
-  // ===== 命名环境 dev：本地开发 / 预览 / 测试部署 =====
-  // nuxt.config.ts 里的 nitro.cloudflare.dev.environment 指定本地 `nuxt dev` 进入这个环境；
-  // `npm run preview` 和 `npm run deploy:dev` 则显式带 --env dev。
-  "env": {
-    "dev": {
-      "name": "tennis-court-h5-dev",
-      "vars": {
-        "ENV_NAME": "dev",
-        "REF_URL": "https://sct.ftqq.com/",
-        "MAX_PUSH_PER_DAY": "4",
-        "OPEN_AT": "12:00",
-        "DRY_RUN": "true"
-      },
-      "triggers": { "crons": ["* * * * *"] },
-      "d1_databases": [
-        {
-          "binding": "DB",
-          "database_name": "tennis-court-h5-dev",
-          "database_id": "fb70eed7-15b8-49ef-a7ae-9b528ff2dc51",
-          "migrations_dir": "migrations"
-        }
-      ]
-    }
-  }
+  ]
 }

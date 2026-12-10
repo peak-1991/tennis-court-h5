@@ -9,19 +9,15 @@
     "generate": "nuxt generate",
     "postinstall": "nuxt prepare",
     "typecheck": "nuxt typecheck",
-    "preview": "nuxt build && wrangler dev --env dev --test-scheduled",
-    "deploy": "nuxt build && wrangler deploy --env=\"\"",
-    "deploy:dev": "nuxt build && wrangler deploy --env dev",
+    "preview": "nuxt build && wrangler dev --test-scheduled",
+    "deploy": "nuxt build && wrangler deploy",
     "cf-typegen": "wrangler types",
     "d1:setup": "node scripts/setup-d1.mjs",
-    "d1:local": "wrangler d1 migrations apply tennis-court-h5-dev --local --env dev -y --persist-to .wrangler/state",
-    "d1:dev": "wrangler d1 migrations apply tennis-court-h5-dev --remote --env dev -y",
-    "d1:prod": "wrangler d1 migrations apply tennis-court-h5-prod --remote --env=\"\" -y"
+    "d1:local": "wrangler d1 migrations apply tennis-court-h5-prod --local -y --persist-to .wrangler/state",
+    "d1:prod": "wrangler d1 migrations apply tennis-court-h5-prod --remote -y"
   },
   "dependencies": {
-    "@vant/nuxt": "^1.0.8",
-    "nuxt": "^4.7.1",
-    "vant": "^4.10.2"
+    "nuxt": "^4.7.1"
   },
   "devDependencies": {
     "typescript": "^6.0.3",
