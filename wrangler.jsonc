@@ -18,7 +18,10 @@
   // database_id 由 `npm run d1:setup` 创建并回填；换 Cloudflare 账号时重跑即可。
   "vars": {
     "ENV_NAME": "production",
+    // 东信每天放出第 4 天排期的时间；dgstyzx 走 NEW_DAY_AT
     "OPEN_AT": "12:00",
+    // 市体育中心 3 天可订窗口的打开时间（北京时间），与东信放场分开
+    "NEW_DAY_AT": "00:00",
     "DRY_RUN": "false",
     "WATCH_VENUES": "binjiang,tennis-center,sports-center",
     "WATCH_START": "18:00",

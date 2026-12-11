@@ -11,12 +11,19 @@ import { bindingsFromTask } from './cloudflare';
  * 没有页面与订阅表：监控范围由环境变量固定（WATCH_VENUES / WATCH_START / WATCH_END），
  * 所有提醒统一推送到 FEISHU_WEBHOOK 对应的飞书群。
  *
- * 只有两类推送：
- *  1. 放场日报：每天 12:00 放出第 4 天排期时，推一遍该日可订时段（每天一次）
- *  2. 空位释放：某个 slot 从「不可预订」变成「可预订」时，推一遍新释放的时段
+ * 三类推送：
+ *  1. 放场日报：东信每天 OPEN_AT（12:00）放出第 4 天排期时推送（每天一次）
+ *  2. 新增可订日：dgstyzx 每天 NEW_DAY_AT（00:00）第 4 天进入 3 天可订窗口时推送（每天一次）
+ *  3. 空位释放：某个 slot 从「不可预订」变成「可预订」时，推一遍新释放的时段
+ *
+ * 两类日报按数据源分开：放场日报只看东信时段，新增可订日只看 dgstyzx 时段，
+ * 各自用独立的日期占位字段，互不顶掉。
  *
  * 首次运行只建立状态基线，不把存量空位全量推一遍；
  * 连续、同价且同计费单位的切片合并成一个时段区间，避免把一片场地的多个切片当成多个场次。
+ *
+ * 抓取失败按「场馆 + 日期」隔离：失败组合沿用库里的旧摘要与旧 slot_state，
+ * 其它组合照常判定与推送，不会因一个接口抖动掐掉全部提醒。
  *
  * slot_state 只记录每个 slot 的当前状态，用于检测状态跳变；
  * 状态在推送之前用条件更新认领，推送失败或并发 Cron 都不会重复推送同一批时段。
@@ -31,6 +38,8 @@ const BURST_GAP_MS = 5000;
 const WEEKEND_CHECK_MINUTES = 5;
 /* 放场日报只在放场时间之后的这个窗口内推送，错过就等第二天 */
 const OPEN_REPORT_WINDOW_SEC = 30 * 60;
+/* dgstyzx 的「新增可订日」日报窗口（NEW_DAY_AT 之后），与放场日报互不重叠 */
+const NEW_DAY_REPORT_WINDOW_SEC = 30 * 60;
 const MAX_LINES_PER_VENUE = 8;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -39,6 +48,7 @@ const ALL_VENUES: Venue[] = [...VENUES, ...DGSTYZX_VENUES];
 
 type ScheduleCache = Map<string, Court[] | null>;
 type SlotStatus = 'free' | 'unavailable';
+type VenueSource = 'dongxin' | 'dgstyzx';
 
 interface SlotMeta {
   venue: string;
@@ -49,6 +59,8 @@ interface SlotMeta {
   price: number;
   /** 该时段的计费时长（分钟），用于推送卡片里的价格单位 */
   unitMinutes: number;
+  /** 数据源，用于把两类日报分开 */
+  source: VenueSource;
   status: SlotStatus;
 }
 
@@ -65,14 +77,15 @@ interface FreeRange {
   end: string;
   price: number;
   unitMinutes: number;
+  source: VenueSource;
   slotCount: number;
   slotKeys: string[];
 }
 
 interface Observation {
   slots: Map<string, SlotMeta>;
-  hasOpenDaySlots: boolean;
-  failed: number;
+  /** 第 4 天抓到排期的数据源；按来源决定当天哪份日报可以发 */
+  openDaySources: Set<VenueSource>;
 }
 
 interface PushMessage {
@@ -86,6 +99,7 @@ interface MonitorState {
   push_count_day: string | null;
   push_count_today: number;
   last_open_push_day: string | null;
+  last_new_day_push_day: string | null;
 }
 
 function errorMessage(err: unknown): string {
@@ -193,24 +207,25 @@ async function fetchSchedules(env: CloudflareEnv, pairs: Set<string>): Promise<S
   return cache;
 }
 
-/* 收集监控时段内每个 slot 的状态；抓取失败的排期不计入，避免误判为「不可订」 */
+/*
+ * 收集监控时段内每个 slot 的状态。
+ * cache 为 null 的 (场馆, 日期) 组合直接跳过，其旧摘要与旧 slot_state
+ * 由 runOnce 原样保留，避免抓取失败被记成「不可订」；其它组合照常观察。
+ */
 function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs: number, openDate: string): Observation {
   const allowed = new Set(cfg.venues);
   const slots = new Map<string, SlotMeta>();
-  let hasOpenDaySlots = false;
-  let failed = 0;
+  const openDaySources = new Set<VenueSource>();
 
   for (const venue of ALL_VENUES) {
     if (!allowed.has(venue.key)) continue;
+    const source: VenueSource = venue.source === 'dgstyzx' ? 'dgstyzx' : 'dongxin';
     for (const date of dates) {
       const pair = `${venue.id}|${date}`;
       if (!cache.has(pair)) continue;
       const courts = cache.get(pair);
-      if (!courts) {
-        failed += 1;
-        continue;
-      }
-      if (date === openDate && courts.length > 0) hasOpenDaySlots = true;
+      if (!courts) continue;
+      if (date === openDate && courts.length > 0) openDaySources.add(source);
 
       for (const court of courts) {
         const unitMinutes = court.unitMinutes ?? 30;
@@ -228,6 +243,7 @@ function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs:
             end: slot.end,
             price: slot.price,
             unitMinutes,
+            source,
             status: slot.status === 'free' ? 'free' : 'unavailable',
           });
         }
@@ -235,7 +251,7 @@ function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs:
     }
   }
 
-  return { slots, hasOpenDaySlots, failed };
+  return { slots, openDaySources };
 }
 
 /* 把连续、同价、同计费单位的可订切片合并成一个时段区间 */
@@ -256,7 +272,8 @@ function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): F
       current.venue === item.venue &&
       current.date === item.date &&
       current.court === item.court &&
-      current.unitMinutes === item.unitMinutes;
+      current.unitMinutes === item.unitMinutes &&
+      current.source === item.source;
 
     if (current && sameCourt && current.end === item.start && current.price === item.price) {
       current.end = item.end;
@@ -271,6 +288,7 @@ function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): F
         end: item.end,
         price: item.price,
         unitMinutes: item.unitMinutes,
+        source: item.source,
         slotCount: 1,
         slotKeys: [item.key],
       };
@@ -282,28 +300,35 @@ function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): F
 }
 
 function buildMessage(
-  kind: 'open' | 'change',
+  kind: 'open' | 'newDay' | 'change',
   ranges: FreeRange[],
   cfg: WatchConfig,
   openDate: string,
-  openAt: string
+  at: string
 ): PushMessage {
   const isOpen = kind === 'open';
+  const isNewDay = kind === 'newDay';
   const count = ranges.length;
   const shortDate = openDate.slice(5).replace('-', '/');
   const title = isOpen
     ? count > 0
-      ? `${openAt} 放场 · ${shortDate} 有 ${count} 个可订时段`
-      : `${openAt} 放场 · ${shortDate} 暂无可订时段`
-    : `新释放 ${count} 个可订时段`;
+      ? `${at} 放场 · ${shortDate} 有 ${count} 个可订时段`
+      : `${at} 放场 · ${shortDate} 暂无可订时段`
+    : isNewDay
+      ? count > 0
+        ? `新增可订日 · ${shortDate} 有 ${count} 个可订时段`
+        : `新增可订日 · ${shortDate} 暂无可订时段`
+      : `新释放 ${count} 个可订时段`;
 
   const lines: string[] = [];
-  lines.push(`**网球场空位提醒 · ${isOpen ? '放场日报' : '空位释放'}**`);
+  lines.push(`**网球场空位提醒 · ${isOpen ? '放场日报' : isNewDay ? '新增可订日' : '空位释放'}**`);
   lines.push('');
   lines.push(
     isOpen
       ? `${formatDateCN(openDate)} 的第 4 天排期已开放。`
-      : '以下时段刚刚由「不可预订」变为「可预订」。'
+      : isNewDay
+        ? `${at} 起，${formatDateCN(openDate)} 已进入市体育中心的 3 天可订窗口。`
+        : '以下时段刚刚由「不可预订」变为「可预订」。'
   );
   lines.push(`监控时段 **${cfg.start}–${cfg.end}**，共 **${count}** 个可订时段（连续时段已合并）。`);
   lines.push('');
@@ -343,12 +368,21 @@ function buildMessage(
 
 async function loadState(env: CloudflareEnv): Promise<MonitorState> {
   const row = await env.DB.prepare(
-    'SELECT state_hash, last_push_at, push_count_day, push_count_today, last_open_push_day FROM monitor_state WHERE id = 1'
+    `SELECT state_hash, last_push_at, push_count_day, push_count_today,
+            last_open_push_day, last_new_day_push_day
+       FROM monitor_state WHERE id = 1`
   ).first<MonitorState>();
   if (row) return row;
 
   await env.DB.prepare('INSERT INTO monitor_state (id) VALUES (1) ON CONFLICT(id) DO NOTHING').run();
-  return { state_hash: null, last_push_at: null, push_count_day: null, push_count_today: 0, last_open_push_day: null };
+  return {
+    state_hash: null,
+    last_push_at: null,
+    push_count_day: null,
+    push_count_today: 0,
+    last_open_push_day: null,
+    last_new_day_push_day: null,
+  };
 }
 
 async function send(
@@ -393,17 +427,26 @@ function slotKeyDate(key: string): string {
 
 /*
  * 摘要按日期分段，每段是该日「slot key + status」排序后的 SHA-256。
- * 周末日期每 5 分钟才抓一次，未抓的日期沿用库里的分段摘要，
- * 因此部分抓取的轮次不会因为少了几天数据被误判成状态变化。
+ * 周末降频跳过的日期沿用库里的分段摘要；抓取失败的 (场馆, 日期) 组合
+ * 用库里已有的行补进分段，因此部分抓取的轮次不会被误判成状态变化。
  * 整体摘要一致说明 slot 集合与状态都没变，可以跳过 slot_state 的逐行读取。
  */
-async function stateHashParts(slots: Map<string, SlotMeta>, dates: string[]): Promise<Map<string, string>> {
+async function stateHashParts(
+  slots: Map<string, SlotMeta>,
+  dates: string[],
+  extraLines: Map<string, string[]> = new Map()
+): Promise<Map<string, string>> {
   const lines = new Map<string, string[]>(dates.map((date) => [date, []]));
-  const items = [...slots.entries()].sort(([a], [b]) => a.localeCompare(b));
-  for (const [key, meta] of items) lines.get(meta.date)?.push(`${key}=${meta.status}`);
+  for (const [date, items] of extraLines) {
+    const bucket = lines.get(date);
+    if (bucket) bucket.push(...items);
+  }
+  for (const [key, meta] of slots) lines.get(meta.date)?.push(`${key}=${meta.status}`);
 
   const parts = new Map<string, string>();
-  for (const [date, bucket] of lines) parts.set(date, await sha256Hex(bucket.join('\n')));
+  for (const [date, bucket] of lines) {
+    parts.set(date, await sha256Hex(bucket.sort((a, b) => a.localeCompare(b)).join('\n')));
+  }
   return parts;
 }
 
@@ -435,8 +478,8 @@ interface PersistResult {
  *  - 更新必须带「读到的旧状态」，并发 Cron 下只有第一个写入者会改动成功；
  *  - 只有 unavailable → free 且实际改动 1 行的 slot 才计入本轮推送；
  *  - 新增、删除同样带旧状态条件，避免过期观察结果覆盖更新的状态；
- *  - 本轮抓取过的日期里消失的 slot -> 删除；超出 4 天窗口的旧日期 -> 删除；
- *  - 放场窗口只抓了第 4 天，其它日期的行这一轮没有观察数据，保留不动。
+ *  - 本轮成功抓取过的组合里消失的 slot -> 删除；超出 4 天窗口的旧日期 -> 删除；
+ *  - 抓取失败的 (场馆, 日期) 组合、降频跳过的日期：旧行保留不动。
  */
 async function persistState(
   env: CloudflareEnv,
@@ -444,6 +487,7 @@ async function persistState(
   prev: Map<string, string>,
   fetchedDates: Set<string>,
   windowDates: Set<string>,
+  protectedKeys: Set<string>,
   now: string
 ): Promise<PersistResult> {
   const statements: D1PreparedStatement[] = [];
@@ -473,6 +517,8 @@ async function persistState(
 
   for (const [key, prevStatus] of prev) {
     if (observed.has(key)) continue;
+    /* 抓取失败的组合没有新观察数据，旧行不能删 */
+    if (protectedKeys.has(key)) continue;
     const date = slotKeyDate(key);
     if (windowDates.has(date) && !fetchedDates.has(date)) continue;
     statements.push(
@@ -501,14 +547,31 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   const today = cnDateKey();
   const allDates = buildDates();
   const openDate = allDates[3] ?? allDates[allDates.length - 1] ?? today;
+  const secondsOfDay = cnSecondsOfDay();
+  const openAt = normalizeHHMM(env.OPEN_AT, '12:00');
+  const openSec = parseHHMM(openAt);
+  const newDayAt = normalizeHHMM(env.NEW_DAY_AT, '00:00');
+  const newDaySec = parseHHMM(newDayAt);
+  /* 放场日报只在放场时间之后的一小段时间内推送，避免在放场前先推一份空日报 */
+  const sinceOpen = (secondsOfDay - openSec + 86400) % 86400;
+  const inReportWindow = sinceOpen <= OPEN_REPORT_WINDOW_SEC;
+  /* dgstyzx 的第 4 天在 NEW_DAY_AT 进入 3 天可订窗口，单独一个日报窗口 */
+  const sinceNewDay = (secondsOfDay - newDaySec + 86400) % 86400;
+  const inNewDayWindow = sinceNewDay <= NEW_DAY_REPORT_WINDOW_SEC;
+
   /*
    * 常规轮按排期日期分流：周一~周五每分钟查、周六/周日每 5 分钟查一次；
    * 放场窗口是例外，只查第 4 天并连跑 5 轮，避免放场时刻被降频漏掉。
+   * 两个日报窗口内也强制抓第 4 天：即使它是周末，也不会因降频错过当天唯一一次日报。
    */
-  const secondsOfDay = cnSecondsOfDay();
   const weekendTick = Math.floor(secondsOfDay / 60) % WEEKEND_CHECK_MINUTES === 0;
-  const dates = burst ? [openDate] : allDates.filter((date) => !isWeekendDate(date) || weekendTick);
-  const fetchedDates = new Set(dates);
+  const regularDates = allDates.filter((date) => !isWeekendDate(date) || weekendTick);
+  const forceOpenDate = inReportWindow || inNewDayWindow;
+  const dates = burst
+    ? [openDate]
+    : forceOpenDate
+      ? [...new Set([...regularDates, openDate])].sort()
+      : regularDates;
   const windowDates = new Set(allDates);
   const allowed = new Set(cfg.venues);
   const pairs = new Set<string>();
@@ -522,24 +585,50 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   }
 
   const cache = await fetchSchedules(env, pairs);
+  /*
+   * 抓取失败按「场馆 + 日期」隔离：失败组合沿用 D1 里旧的 slot_state 行，
+   * 既不参与观察与推送，也不被误删；同一天其它成功的场馆照常判定、照常推送。
+   * 旧实现遇到任一失败就整轮 return，会让一个数据源的抖动掐掉全部场馆的提醒。
+   */
+  const failedPairs = [...cache.entries()]
+    .filter(([, courts]) => courts === null)
+    .map(([key]) => key);
+  const failedPrefixes = failedPairs.map((key) => `${key.split('|').slice(0, 2).join('|')}|`);
+  if (failedPairs.length > 0) {
+    console.warn(
+      `[scheduler] ${failedPairs.length} 个排期抓取失败，本轮保留其旧状态: ${failedPairs.slice(0, 6).join(', ')}`
+    );
+  }
+
+  let stateReads = 0;
+  let prevRows: SlotStateRow[] | null = null;
+  if (failedPairs.length > 0) {
+    stateReads += 1;
+    prevRows = (await env.DB.prepare('SELECT slot_key, status FROM slot_state').all<SlotStateRow>()).results;
+  }
+  /* 失败组合的旧行：补进分段摘要，且本轮不删除 */
+  const protectedKeys = new Set<string>();
+  const extraLines = new Map<string, string[]>();
+  if (prevRows) {
+    for (const row of prevRows) {
+      if (!failedPrefixes.some((prefix) => row.slot_key.startsWith(prefix))) continue;
+      protectedKeys.add(row.slot_key);
+      const date = slotKeyDate(row.slot_key);
+      const bucket = extraLines.get(date) ?? [];
+      bucket.push(`${row.slot_key}=${row.status}`);
+      extraLines.set(date, bucket);
+    }
+  }
+
   const nowMs = Date.now();
   const now = new Date(nowMs).toISOString();
   const dryRun = env.DRY_RUN === 'true';
-  const openAt = normalizeHHMM(env.OPEN_AT, '12:00');
-  const openSec = parseHHMM(openAt);
-  /* 放场日报只在放场时间之后的一小段时间内推送，避免在放场前先推一份空日报 */
-  const sinceOpen = (secondsOfDay - openSec + 86400) % 86400;
-  const inReportWindow = sinceOpen <= OPEN_REPORT_WINDOW_SEC;
-
+  /* observe 会跳过 cache 为 null 的组合，其余组合全部照常观察 */
   const observed = observe(cfg, cache, dates, nowMs, openDate);
-  /* 有排期抓取失败时不动快照，否则失败会被记成「不可订」，恢复时误报 */
-  if (observed.failed > 0) {
-    console.warn(`[scheduler] ${observed.failed} 个排期抓取失败，本轮跳过`);
-    return;
-  }
+  const fetchedDates = new Set(dates);
 
   const parts = parseStateHash(state.state_hash);
-  for (const [date, part] of await stateHashParts(observed.slots, dates)) parts.set(date, part);
+  for (const [date, part] of await stateHashParts(observed.slots, dates, extraLines)) parts.set(date, part);
   /* 超出 4 天窗口的旧分段直接丢弃，避免摘要无限增长 */
   for (const date of parts.keys()) if (!windowDates.has(date)) parts.delete(date);
   const hash = serializeStateHash(parts);
@@ -547,12 +636,13 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   const dirty = hash !== expectedHash;
   let isBaseline = false;
   let transitions: string[] = [];
-  let stateReads = 0;
   let stateWrites = 0;
 
   if (dirty) {
-    stateReads += 1;
-    const prevRows = (await env.DB.prepare('SELECT slot_key, status FROM slot_state').all<SlotStateRow>()).results;
+    if (!prevRows) {
+      stateReads += 1;
+      prevRows = (await env.DB.prepare('SELECT slot_key, status FROM slot_state').all<SlotStateRow>()).results;
+    }
     const prev = new Map<string, string>(prevRows.map((row) => [row.slot_key, row.status]));
     isBaseline = prev.size === 0;
 
@@ -561,7 +651,15 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
      * 只有真正把 unavailable 改成 free 的轮次才拿到这批 slot 的推送权，
      * 并发 Cron / 重试不会把同一批时段各推一次。推送失败也不重试。
      */
-    const persisted = await persistState(env, observed.slots, prev, fetchedDates, windowDates, now);
+    const persisted = await persistState(
+      env,
+      observed.slots,
+      prev,
+      fetchedDates,
+      windowDates,
+      protectedKeys,
+      now
+    );
     stateWrites += persisted.writes;
     transitions = persisted.transitions;
 
@@ -575,10 +673,11 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   }
 
   let openPushed = 0;
+  let newDayPushed = 0;
   let changePushed = 0;
 
-  /* 事件 A：放场日报，每天一次；占位用条件更新，并发时只有一个轮次发 */
-  if (inReportWindow && observed.hasOpenDaySlots) {
+  /* 事件 A：东信放场日报，每天一次；占位用条件更新，并发时只有一个轮次发 */
+  if (inReportWindow && observed.openDaySources.has('dongxin')) {
     const claimed = await env.DB.prepare(
       `UPDATE monitor_state SET last_open_push_day = ?
        WHERE id = 1 AND (last_open_push_day IS NULL OR last_open_push_day <> ?)`
@@ -587,14 +686,35 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
       .run();
     if (changesOf(claimed) > 0) {
       state.last_open_push_day = today;
-      const ranges = mergeRanges(observed.slots).filter((range) => range.date === openDate);
+      const ranges = mergeRanges(observed.slots).filter(
+        (range) => range.date === openDate && range.source === 'dongxin'
+      );
       if (await send(env, buildMessage('open', ranges, cfg, openDate, openAt), dryRun, today, state)) {
         openPushed += 1;
       }
     }
   }
 
-  /* 事件 B：本轮真正认领的不可订 → 可订（放场窗口由事件 A 覆盖，不重复推） */
+  /* 事件 B：dgstyzx 新增可订日，每天一次；3 天可订窗口在 NEW_DAY_AT 打开 */
+  if (inNewDayWindow && observed.openDaySources.has('dgstyzx')) {
+    const claimed = await env.DB.prepare(
+      `UPDATE monitor_state SET last_new_day_push_day = ?
+       WHERE id = 1 AND (last_new_day_push_day IS NULL OR last_new_day_push_day <> ?)`
+    )
+      .bind(today, today)
+      .run();
+    if (changesOf(claimed) > 0) {
+      state.last_new_day_push_day = today;
+      const ranges = mergeRanges(observed.slots).filter(
+        (range) => range.date === openDate && range.source === 'dgstyzx'
+      );
+      if (await send(env, buildMessage('newDay', ranges, cfg, openDate, newDayAt), dryRun, today, state)) {
+        newDayPushed += 1;
+      }
+    }
+  }
+
+  /* 事件 C：本轮真正认领的不可订 → 可订（两个日报窗口由事件 A/B 覆盖，不重复推） */
   if (!burst && transitions.length > 0) {
     const ranges = mergeRanges(observed.slots, new Set(transitions));
     if (await send(env, buildMessage('change', ranges, cfg, openDate, openAt), dryRun, today, state)) {
@@ -607,7 +727,8 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
     `[scheduler] ${env.ENV_NAME || 'local'} · ${dryRun ? 'DRY-RUN' : 'LIVE'} · ` +
       `${pairs.size} 排期 · ${burst ? '放场窗口' : weekendTick ? '常规+周末' : '常规(仅工作日)'} · ` +
       `监控 ${cfg.venues.join('+')} ${cfg.start}–${cfg.end} · ` +
-      `放场 ${openPushed} · 释放 ${changePushed} · ${isBaseline ? '建基线' : '基线就绪'} · ` +
+      `放场 ${openPushed} · 新增可订日 ${newDayPushed} · 释放 ${changePushed} · ` +
+      `抓取失败 ${failedPairs.length} · ${isBaseline ? '建基线' : '基线就绪'} · ` +
       `今日推送 ${todayPushes} 条 · 状态读取 ${stateReads} · 状态写入 ${stateWrites}`
   );
 }

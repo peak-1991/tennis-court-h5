@@ -3,9 +3,15 @@
  *
  * 上游：GET https://api.dgstyzx.com/api/wechat/gym/reserve?gym_id=5&type=site&date=YYYY-MM-DD
  * 匿名只读、明文 JSON，code === 200 表示成功；data[] 每项是「一片场地 + 该日时段表」。
- * 时段按 60 分钟计费，is_reserved / is_disabled 决定可订状态。
  *
- * 这里直接归一化成共享的 Court[]，让 scheduler.ts 的观察、合并与飞书卡片保持不变。
+ * 计费规则（gym/info?gym_id=5）：
+ *  - site_bill_unit = 60，price 是「元/小时」；
+ *  - 白天 1 小时起订；晚间「两小时起订」，只有 18:00–20:00、20:00–22:00 两个可订块；
+ *  - 上游把 20:00–22:00 拆成 20:00–21:00、21:00–22:00 两行，
+ *    必须两行都空闲才算可订，否则单独推一小时会误导用户。
+ *
+ * 这里直接归一化成共享的 Court[]：晚间输出 2 小时块，白天保留 1 小时切片，
+ * 让 scheduler.ts 的观察、合并与飞书卡片保持不变。
  */
 import type { Court, Slot, Venue } from '../../shared/types';
 
@@ -23,8 +29,14 @@ export const DGSTYZX_VENUES: Venue[] = [
   },
 ];
 
-/** 60 分钟一段，价格即每小时价格 */
-const UNIT_MINUTES = 60;
+/** site_bill_unit=60：价格按小时显示；不是时段长度 */
+const BILL_UNIT_MINUTES = 60;
+
+/** 晚间「两小时起订」的两个可订块（顺序即时间顺序） */
+const EVENING_BLOCKS = [
+  { start: '18:00', end: '20:00' },
+  { start: '20:00', end: '22:00' },
+] as const;
 
 interface RawSlot {
   start_time: string;
@@ -55,7 +67,59 @@ function toSlot(raw: RawSlot): Slot {
   };
 }
 
-/** 抓取某场馆某天的排期；请求失败或业务码异常时抛错，由 scheduler 的失败保护统一处理 */
+function priceOf(raw: RawSlot): number {
+  return Number(raw.price) || 0;
+}
+
+/**
+ * 归一化一片场地的时段表：
+ *  - 晚间按 EVENING_BLOCKS 拼块，只有「块内切片连续、同价且全部可订」才输出 free；
+ *  - 晚间的原始 1 小时切片一律不单独输出，避免出现订不了的单小时提醒；
+ *  - 白天（18:00 之前）保持 1 小时切片。
+ */
+function normalizeSlots(rawSlots: RawSlot[]): Slot[] {
+  const byStart = new Map<string, RawSlot>();
+  for (const raw of rawSlots) {
+    if (!raw.start_time || !raw.end_time) continue;
+    byStart.set(raw.start_time.slice(0, 5), raw);
+  }
+
+  const eveningStart = EVENING_BLOCKS[0]?.start ?? '18:00';
+  const blocks: Slot[] = [];
+
+  for (const block of EVENING_BLOCKS) {
+    const parts: RawSlot[] = [];
+    let cursor: string = block.start;
+    while (cursor < block.end) {
+      const part = byStart.get(cursor);
+      const end = part?.end_time.slice(0, 5) ?? '';
+      if (!part || end <= cursor || end > block.end) break;
+      parts.push(part);
+      cursor = end;
+    }
+    /* 上游缺行或时间不连续时，本块不输出，宁可漏观察也不误报 */
+    if (cursor !== block.end || parts.length === 0) continue;
+
+    const price = priceOf(parts[0]!);
+    const samePrice = parts.every((part) => priceOf(part) === price);
+    const allFree = parts.every((part) => !part.is_reserved && !part.is_disabled);
+    const anyReserved = parts.some((part) => part.is_reserved);
+    blocks.push({
+      start: block.start,
+      end: block.end,
+      price,
+      status: allFree && samePrice ? 'free' : anyReserved ? 'booked' : 'closed',
+    });
+  }
+
+  const daytime = rawSlots
+    .filter((raw) => Boolean(raw.start_time && raw.end_time) && raw.start_time.slice(0, 5) < eveningStart)
+    .map(toSlot);
+
+  return [...daytime, ...blocks].sort((a, b) => a.start.localeCompare(b.start));
+}
+
+/** 抓取某场馆某天的排期；请求失败或业务码异常时抛错，由 scheduler 按日期隔离失败 */
 export async function fetchDgstyzxSchedule(gymId: number, date: string): Promise<Court[]> {
   const url = `${API_BASE}/api/wechat/gym/reserve?gym_id=${gymId}&type=site&date=${encodeURIComponent(date)}`;
   const res = await fetch(url, {
@@ -76,10 +140,8 @@ export async function fetchDgstyzxSchedule(gymId: number, date: string): Promise
     .map((item): Court => ({
       id: item.site!.id,
       name: item.site!.name,
-      step: UNIT_MINUTES,
-      unitMinutes: UNIT_MINUTES,
-      slots: (item.sch ?? [])
-        .filter((slot) => Boolean(slot.start_time && slot.end_time))
-        .map(toSlot),
+      step: BILL_UNIT_MINUTES,
+      unitMinutes: BILL_UNIT_MINUTES,
+      slots: normalizeSlots((item.sch ?? []).filter((slot) => Boolean(slot.start_time && slot.end_time))),
     }));
 }
