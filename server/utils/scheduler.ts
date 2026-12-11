@@ -1,4 +1,4 @@
-import type { CloudflareEnv, Court, D1PreparedStatement, WatchConfig } from '../../shared/types';
+import type { CloudflareEnv, Court, D1PreparedStatement, D1WriteResult, WatchConfig } from '../../shared/types';
 import { VENUES, fetchSchedule, normalizeCourts } from './schedule';
 import { sha256Hex } from './crypto';
 import { pushToFeishu } from './notify';
@@ -18,7 +18,7 @@ import { bindingsFromTask } from './cloudflare';
  * 连续 30 分钟切片合并成一个时段区间，避免把一片场地的 8 个半小时当成 8 个场次。
  *
  * slot_state 只记录每个 slot 的当前状态，用于检测状态跳变；
- * 状态在推送之前落库，推送失败/达到上限也不会在下一轮重复推送同一批时段。
+ * 状态在推送之前用条件更新认领，推送失败或并发 Cron 都不会重复推送同一批时段。
  */
 
 const CN_OFFSET_MS = 8 * 60 * 60 * 1000;
@@ -81,6 +81,11 @@ interface MonitorState {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/* D1 的条件更新只在实际改动行时算「认领成功」，用于并发 Cron 下去重 */
+function changesOf(result: D1WriteResult | undefined): number {
+  return result?.meta?.changes ?? 0;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -324,7 +329,6 @@ async function send(
   today: string,
   state: MonitorState
 ): Promise<boolean> {
-  const count = state.push_count_day === today ? state.push_count_today || 0 : 0;
   if (dryRun) {
     /* 测试环境不真发飞书，但把将要推送的内容打到日志，便于核对排版与数据 */
     console.log(`[scheduler][dry-run] ${message.title}\n${message.body}`);
@@ -338,14 +342,19 @@ async function send(
     return false;
   }
 
-  const next = count + 1;
+  /* 计数用 SQL 自增，避免并发推送时后写覆盖先写 */
   await env.DB.prepare(
-    'UPDATE monitor_state SET last_push_at = ?, push_count_day = ?, push_count_today = ? WHERE id = 1'
+    `UPDATE monitor_state
+       SET last_push_at = ?,
+           push_count_day = ?,
+           push_count_today = CASE WHEN push_count_day = ? THEN push_count_today + 1 ELSE 1 END
+     WHERE id = 1`
   )
-    .bind(new Date().toISOString(), today, next)
+    .bind(new Date().toISOString(), today, today)
     .run();
+  const count = state.push_count_day === today ? state.push_count_today || 0 : 0;
   state.push_count_day = today;
-  state.push_count_today = next;
+  state.push_count_today = count + 1;
   return true;
 }
 
@@ -363,12 +372,19 @@ async function stateHash(slots: Map<string, SlotMeta>): Promise<string> {
   return sha256Hex(items.map(([key, meta]) => `${key}=${meta.status}`).join('\n'));
 }
 
+interface PersistResult {
+  writes: number;
+  /* 真正由本轮认领的「不可订 → 可订」slot；其它并发轮次认领的不会重复推送 */
+  transitions: string[];
+}
+
 /*
- * 只把「新增」或「状态变化」的 slot 写进 slot_state：
- *  - 状态没变 -> 不写，常规轮询在空位没有变化时是 0 行写入；
- *  - 本轮抓取过的日期里消失的 slot -> 删除（场地/时段调整）；
- *  - 超出 4 天窗口的旧日期 -> 删除（跨天清理）；
- *  - 放场窗口只抓了第 4 天，其他日期的行这一轮没有观察数据，保留不动。
+ * 用条件更新认领状态变化：
+ *  - 更新必须带「读到的旧状态」，并发 Cron 下只有第一个写入者会改动成功；
+ *  - 只有 unavailable → free 且实际改动 1 行的 slot 才计入本轮推送；
+ *  - 新增、删除同样带旧状态条件，避免过期观察结果覆盖更新的状态；
+ *  - 本轮抓取过的日期里消失的 slot -> 删除；超出 4 天窗口的旧日期 -> 删除；
+ *  - 放场窗口只抓了第 4 天，其它日期的行这一轮没有观察数据，保留不动。
  */
 async function persistState(
   env: CloudflareEnv,
@@ -377,34 +393,49 @@ async function persistState(
   fetchedDates: Set<string>,
   windowDates: Set<string>,
   now: string
-): Promise<number> {
+): Promise<PersistResult> {
   const statements: D1PreparedStatement[] = [];
-  let changed = 0;
+  const transitionIndexes = new Map<number, string>();
 
   for (const [key, meta] of observed) {
-    if (prev.get(key) === meta.status) continue;
-    statements.push(
-      env.DB.prepare(
-        `INSERT INTO slot_state (slot_key, status, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(slot_key)
-         DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`
-      ).bind(key, meta.status, now)
-    );
-    changed += 1;
+    const prevStatus = prev.get(key);
+    if (prevStatus === meta.status) continue;
+
+    if (prevStatus === undefined) {
+      statements.push(
+        env.DB.prepare(
+          'INSERT INTO slot_state (slot_key, status, updated_at) VALUES (?, ?, ?) ON CONFLICT(slot_key) DO NOTHING'
+        ).bind(key, meta.status, now)
+      );
+    } else {
+      statements.push(
+        env.DB.prepare(
+          'UPDATE slot_state SET status = ?, updated_at = ? WHERE slot_key = ? AND status = ?'
+        ).bind(meta.status, now, key, prevStatus)
+      );
+      if (prevStatus === 'unavailable' && meta.status === 'free') {
+        transitionIndexes.set(statements.length - 1, key);
+      }
+    }
   }
 
-  for (const key of prev.keys()) {
+  for (const [key, prevStatus] of prev) {
     if (observed.has(key)) continue;
     const date = slotKeyDate(key);
     if (windowDates.has(date) && !fetchedDates.has(date)) continue;
-    statements.push(env.DB.prepare('DELETE FROM slot_state WHERE slot_key = ?').bind(key));
-    changed += 1;
+    statements.push(
+      env.DB.prepare('DELETE FROM slot_state WHERE slot_key = ? AND status = ?').bind(key, prevStatus)
+    );
   }
 
-  if (!statements.length) return 0;
-  await env.DB.batch(statements);
-  return changed;
+  if (!statements.length) return { writes: 0, transitions: [] };
+  const results = await env.DB.batch(statements);
+  const transitions: string[] = [];
+  for (const [index, key] of transitionIndexes) {
+    if (changesOf(results[index]) > 0) transitions.push(key);
+  }
+  const writes = results.reduce((sum, result) => sum + changesOf(result), 0);
+  return { writes, transitions };
 }
 
 async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
@@ -451,7 +482,8 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   }
 
   const hash = await stateHash(observed.slots);
-  const dirty = hash !== (state.state_hash || '');
+  const expectedHash = state.state_hash || '';
+  const dirty = hash !== expectedHash;
   let isBaseline = false;
   let transitions: string[] = [];
   let stateReads = 0;
@@ -463,39 +495,46 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
     const prev = new Map<string, string>(prevRows.map((row) => [row.slot_key, row.status]));
     isBaseline = prev.size === 0;
 
-    /* 事件 B 的候选：上一轮不可订、这一轮可订 */
-    if (!isBaseline) {
-      for (const [key, meta] of observed.slots) {
-        if (meta.status === 'free' && prev.get(key) === 'unavailable') transitions.push(key);
-      }
-    }
-
     /*
-     * 先把新状态落库，再推送：
-     * 推送失败、达到每日上限或中途异常时，下一轮不会把同一批时段再次判定为「新释放」，
-     * 从根上避免同一分钟级重复推送。
+     * 状态先落库、且用条件更新认领：
+     * 只有真正把 unavailable 改成 free 的轮次才拿到这批 slot 的推送权，
+     * 并发 Cron / 重试不会把同一批时段各推一次。推送失败也不重试。
      */
-    stateWrites += await persistState(env, observed.slots, prev, fetchedDates, windowDates, now);
-    await env.DB.prepare('UPDATE monitor_state SET state_hash = ? WHERE id = 1').bind(hash).run();
-    state.state_hash = hash;
+    const persisted = await persistState(env, observed.slots, prev, fetchedDates, windowDates, now);
+    stateWrites += persisted.writes;
+    transitions = persisted.transitions;
+
+    /* 摘要也带旧值条件，防止旧轮次把已推进的 state_hash 写回去 */
+    const claimedHash = await env.DB.prepare(
+      'UPDATE monitor_state SET state_hash = ? WHERE id = 1 AND COALESCE(state_hash, \'\') = ?'
+    )
+      .bind(hash, expectedHash)
+      .run();
+    if (changesOf(claimedHash) > 0) state.state_hash = hash;
   }
 
   let openPushed = 0;
   let changePushed = 0;
 
-  /* 事件 A：放场日报，每天一次 */
-  if (inReportWindow && state.last_open_push_day !== today && observed.hasOpenDaySlots) {
-    /* 先占位再发送，保证同一份日报最多只发一次 */
-    await env.DB.prepare('UPDATE monitor_state SET last_open_push_day = ? WHERE id = 1').bind(today).run();
-    state.last_open_push_day = today;
-    const ranges = mergeRanges(observed.slots).filter((range) => range.date === openDate);
-    if (await send(env, buildMessage('open', ranges, cfg, openDate, openAt), dryRun, today, state)) {
-      openPushed += 1;
+  /* 事件 A：放场日报，每天一次；占位用条件更新，并发时只有一个轮次发 */
+  if (inReportWindow && observed.hasOpenDaySlots) {
+    const claimed = await env.DB.prepare(
+      `UPDATE monitor_state SET last_open_push_day = ?
+       WHERE id = 1 AND (last_open_push_day IS NULL OR last_open_push_day <> ?)`
+    )
+      .bind(today, today)
+      .run();
+    if (changesOf(claimed) > 0) {
+      state.last_open_push_day = today;
+      const ranges = mergeRanges(observed.slots).filter((range) => range.date === openDate);
+      if (await send(env, buildMessage('open', ranges, cfg, openDate, openAt), dryRun, today, state)) {
+        openPushed += 1;
+      }
     }
   }
 
-  /* 事件 B：不可订 → 可订（首次只建基线；放场窗口由事件 A 覆盖，不重复推） */
-  if (dirty && !isBaseline && !burst && transitions.length > 0) {
+  /* 事件 B：本轮真正认领的不可订 → 可订（放场窗口由事件 A 覆盖，不重复推） */
+  if (!burst && transitions.length > 0) {
     const ranges = mergeRanges(observed.slots, new Set(transitions));
     if (await send(env, buildMessage('change', ranges, cfg, openDate, openAt), dryRun, today, state)) {
       changePushed += 1;
