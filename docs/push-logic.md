@@ -33,7 +33,7 @@ Worker 路由
 
 | 变量 | 当前值 | 作用 |
 | --- | --- | --- |
-| `WATCH_VENUES` | `binjiang,tennis-center` | 监控的场馆 key，逗号分隔；留空或全非法时回退为全部场馆 |
+| `WATCH_VENUES` | `binjiang,tennis-center,sports-center` | 监控的场馆 key，逗号分隔；留空或全非法时回退为全部场馆 |
 | `WATCH_START` | `18:00` | 监控时段起点（北京时间，含） |
 | `WATCH_END` | `22:00` | 监控时段终点（北京时间，含） |
 | `OPEN_AT` | `12:00` | 每天放出第 4 天排期的时间；决定日报窗口与放场轮询窗口 |
@@ -55,12 +55,13 @@ Worker 路由
 
 ### 2.3 监控场馆
 
-| key | 场馆 | 上游 stId |
-| --- | --- | --- |
-| `binjiang` | 滨江体育公园（小球项目，万江） | `100026001001` |
-| `tennis-center` | 网球中心（东城区八一路） | `100026001004` |
+| key | 场馆 | 数据协议 | 上游 ID |
+| --- | --- | --- | --- |
+| `binjiang` | 滨江体育公园（小球项目，万江） | 东信加密排期 | `stId 100026001001` |
+| `tennis-center` | 网球中心（东城区八一路） | 东信加密排期 | `stId 100026001004` |
+| `sports-center` | 市体育中心室外网球场（南城体育路3号） | dgstyzx 明文排期 | `gym_id 5` |
 
-场馆定义在 `server/utils/schedule.ts` 的 `VENUES`，`WATCH_VENUES` 只能使用这里的 key。
+场馆定义在 `server/utils/schedule.ts` 的 `VENUES` 和 `server/utils/schedule-dgstyzx.ts` 的 `DGSTYZX_VENUES`，由 `scheduler.ts` 合并为 `ALL_VENUES`；`WATCH_VENUES` 只能使用这两处的 key。
 
 ## 3. 时间与监控窗口
 
@@ -75,6 +76,8 @@ Worker 路由
 
 ## 4. 上游排期抓取
 
+### 4.1 东信（滨江、网球中心）
+
 - 接口：`POST https://api3.dongxinwl.cn/api-app/anon/book/field/list`
   请求体：`{ stId, projectId: 1, scheduleDate }`
 - 响应是加密的 `enData` + `enKey`：
@@ -82,6 +85,20 @@ Worker 路由
   2. `enData` 用 AES-256-ECB 解密（Web Crypto 无 ECB，用 AES-CBC 构造等价实现）；
   3. 解析出 `fieldList[].timeList[]`。
 - 状态映射：`fieldStatus === 1` → 可订；`=== 2` → 已订；其它 → 关闭。
+- 时段为 30 分钟，`Court.unitMinutes` 缺省即 30。
+
+### 4.2 dgstyzx（市体育中心室外网球场）
+
+- 接口：`GET https://api.dgstyzx.com/api/wechat/gym/reserve?gym_id=5&type=site&date=YYYY-MM-DD`
+- 匿名只读、明文 JSON，`code === 200` 表示成功，无需 token 与解密；独立实现在 `server/utils/schedule-dgstyzx.ts`，不复用东信的 RSA/AES。
+- `data[]` 每项是一片场地（`site.id/name`）加 `sch[]` 时段；时段 60 分钟，`price` 是每小时价格（字符串）。
+- 状态映射：`is_reserved` → 已订；`is_disabled` → 关闭；两者皆否 → 可订。已过去的时段由 `observe` 按结束时间统一过滤。
+- `Court.unitMinutes = 60`，卡片价格单位显示 `/小时`（东信为 `/30分钟`）；只有同单位的连续时段才合并。
+
+### 4.3 共用规则
+
+- 两套协议都归一化成同一份 `Court[]`，`scheduler.ts` 的观察、合并与推送不区分来源，只在 `fetchSchedules` 按 `venue.source` 分发。
+- `slot_key` 用场馆 id 作前缀（东信为 12 位 stId，dgstyzx 为 5），互不冲突。
 - 同一轮内按 `场馆 id|日期` 去重，两场比赛共享抓取结果。
 - 任一排期抓取失败：**本轮直接跳过**，不更新快照，避免把失败误记成「不可订」导致后续误报。
 
@@ -125,13 +142,14 @@ Worker 路由
 
 ### 5.3 时段合并规则
 
-把 30 分钟切片合并为一个区间，需同时满足：
+把连续切片合并为一个区间，需同时满足：
 
 - 同一场馆、同一天、同一片场地；
+- 计费单位相同（`Court.unitMinutes`：东信 30 分钟 / dgstyzx 60 分钟）；
 - 前一段的 `end` 等于后一段的 `start`；
 - 价格相同。
 
-例如 `18:00-18:30`、`18:30-19:00`、`19:00-19:30` 合并为 `18:00–19:30`。
+例如东信的 `18:00-18:30`、`18:30-19:00`、`19:00-19:30` 合并为 `18:00–19:30`；dgstyzx 的 `18:00-19:00`、`19:00-20:00` 合并为 `18:00–20:00`。
 
 ### 5.4 推送频率与去重
 
@@ -201,7 +219,7 @@ Worker 路由
 **网球场空位提醒 · 放场日报**
 
 12 月 13 日（周日） 的第 4 天排期已开放。
-监控时段 **18:00–22:00**，共 **4** 个可订时段（连续半小时已合并）。
+监控时段 **18:00–22:00**，共 **4** 个可订时段（连续时段已合并）。
 
 **滨江体育公园 · 12 月 13 日（周日）**
 • 1号场 20:00–22:00 · ¥30/30分钟
@@ -310,6 +328,7 @@ npm run deploy
 - 飞书机器人限流为 100 次/分钟、5 次/秒；当前每轮最多 1 条、常规每分钟 1 轮，远低于限制。
 - `state_hash` 一致时不会读取 `slot_state`，但**摘要计算仍会覆盖所有观察到的时段**（每分钟一次，属正常开销）。
 - 并发去重按 `slot` 粒度生效：同一时段不会重复推送；不同场地若确实在不同抓取时刻先后释放，仍会各自成一条提醒。本次修复只改写入条件，不需要新增 D1 迁移。
+- 市体育中心沿用全局的「4 天窗口 / `OPEN_AT` 放第 4 天」节奏；上游实际可订天数（`site_reserve_before_date`）与放场规律与此不完全一致，日报窗口没有单独适配，但空位释放提醒仍按状态跳变正常触发。
 
 ## 12. 关键文件
 
@@ -318,8 +337,9 @@ npm run deploy
 | `wrangler.jsonc` | 环境变量、D1 绑定、Cron 触发器（每分钟） |
 | `nuxt.config.ts` | Nitro `cloudflare_module` 配置，仅保留 Worker |
 | `server/plugins/scheduled.ts` | 把 Cron 转给 `runScheduler` |
-| `server/utils/scheduler.ts` | 监控主流程、日报/释放判定、消息生成、状态读写 |
-| `server/utils/schedule.ts` | 上游排期抓取、RSA/AES 解密、场馆定义 |
+| `server/utils/scheduler.ts` | 监控主流程、按 source 分发抓取、日报/释放判定、消息生成、状态读写 |
+| `server/utils/schedule.ts` | 东信排期抓取、RSA/AES 解密、场馆定义 |
+| `server/utils/schedule-dgstyzx.ts` | 市体育中心独立数据协议（匿名明文排期、归一化成 `Court[]`） |
 | `server/utils/notify.ts` | 飞书卡片构造、签名、错误判断 |
 | `server/utils/cloudflare.ts` | 读取 Workers 绑定（请求与定时任务两条路径） |
 | `server/routes/index.get.ts` | 健康检查（无页面） |

@@ -19,7 +19,7 @@
     "ENV_NAME": "production",
     "OPEN_AT": "12:00",
     "DRY_RUN": "false",
-    "WATCH_VENUES": "binjiang,tennis-center",
+    "WATCH_VENUES": "binjiang,tennis-center,sports-center",
     "WATCH_START": "18:00",
     "WATCH_END": "22:00"
   },

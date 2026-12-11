@@ -1,5 +1,6 @@
-import type { CloudflareEnv, Court, D1PreparedStatement, D1WriteResult, WatchConfig } from '../../shared/types';
+import type { CloudflareEnv, Court, D1PreparedStatement, D1WriteResult, Venue, WatchConfig } from '../../shared/types';
 import { VENUES, fetchSchedule, normalizeCourts } from './schedule';
+import { DGSTYZX_VENUES, fetchDgstyzxSchedule } from './schedule-dgstyzx';
 import { sha256Hex } from './crypto';
 import { pushToFeishu } from './notify';
 import { bindingsFromTask } from './cloudflare';
@@ -15,7 +16,7 @@ import { bindingsFromTask } from './cloudflare';
  *  2. 空位释放：某个 slot 从「不可预订」变成「可预订」时，推一遍新释放的时段
  *
  * 首次运行只建立状态基线，不把存量空位全量推一遍；
- * 连续 30 分钟切片合并成一个时段区间，避免把一片场地的 8 个半小时当成 8 个场次。
+ * 连续、同价且同计费单位的切片合并成一个时段区间，避免把一片场地的多个切片当成多个场次。
  *
  * slot_state 只记录每个 slot 的当前状态，用于检测状态跳变；
  * 状态在推送之前用条件更新认领，推送失败或并发 Cron 都不会重复推送同一批时段。
@@ -31,6 +32,9 @@ const OPEN_REPORT_WINDOW_SEC = 30 * 60;
 const MAX_LINES_PER_VENUE = 8;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
+/* 两个数据源共用同一套 Court[] 契约：调度与推送不区分协议，只在抓取时按 source 分发 */
+const ALL_VENUES: Venue[] = [...VENUES, ...DGSTYZX_VENUES];
+
 type ScheduleCache = Map<string, Court[] | null>;
 type SlotStatus = 'free' | 'unavailable';
 
@@ -41,6 +45,8 @@ interface SlotMeta {
   start: string;
   end: string;
   price: number;
+  /** 该时段的计费时长（分钟），用于推送卡片里的价格单位 */
+  unitMinutes: number;
   status: SlotStatus;
 }
 
@@ -56,6 +62,7 @@ interface FreeRange {
   start: string;
   end: string;
   price: number;
+  unitMinutes: number;
   slotCount: number;
   slotKeys: string[];
 }
@@ -139,7 +146,7 @@ function formatDateCN(dateKey: string): string {
 
 /* 固定监控范围：未知场馆与非法时间回退到默认值，避免配置错误导致空跑 */
 function watchConfig(env: CloudflareEnv): WatchConfig {
-  const allowed = VENUES.map((venue) => venue.key);
+  const allowed = ALL_VENUES.map((venue) => venue.key);
   const configured = (env.WATCH_VENUES || '')
     .split(',')
     .map((item) => item.trim())
@@ -151,15 +158,19 @@ function watchConfig(env: CloudflareEnv): WatchConfig {
   return start < end ? { venues, start, end } : { venues, start: '18:00', end: '22:00' };
 }
 
-/* 按 (venueId|date) 去重抓取，避免同一轮重复请求上游 */
+/* 按 (venueId|date) 去重抓取，避免同一轮重复请求上游；按 source 分发到各自的数据协议 */
 async function fetchSchedules(env: CloudflareEnv, pairs: Set<string>): Promise<ScheduleCache> {
   const cache: ScheduleCache = new Map();
   await Promise.all(
     [...pairs].map(async (key) => {
       const [venueId, date] = key.split('|');
       try {
-        const raw = await fetchSchedule(Number(venueId), date ?? '', env);
-        cache.set(key, normalizeCourts(raw));
+        const venue = ALL_VENUES.find((item) => item.id === Number(venueId));
+        const courts =
+          venue && venue.source === 'dgstyzx'
+            ? await fetchDgstyzxSchedule(venue.id, date ?? '')
+            : normalizeCourts(await fetchSchedule(Number(venueId), date ?? '', env));
+        cache.set(key, courts);
       } catch (err) {
         console.error(`[scheduler] 排期抓取失败 ${key}: ${errorMessage(err)}`);
         cache.set(key, null);
@@ -176,7 +187,7 @@ function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs:
   let hasOpenDaySlots = false;
   let failed = 0;
 
-  for (const venue of VENUES) {
+  for (const venue of ALL_VENUES) {
     if (!allowed.has(venue.key)) continue;
     for (const date of dates) {
       const pair = `${venue.id}|${date}`;
@@ -189,6 +200,7 @@ function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs:
       if (date === openDate && courts.length > 0) hasOpenDaySlots = true;
 
       for (const court of courts) {
+        const unitMinutes = court.unitMinutes ?? 30;
         const ordered = [...(court.slots || [])].sort((a, b) => a.start.localeCompare(b.start));
         for (const slot of ordered) {
           if (slot.start < cfg.start || slot.end > cfg.end) continue;
@@ -202,6 +214,7 @@ function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs:
             start: slot.start,
             end: slot.end,
             price: slot.price,
+            unitMinutes,
             status: slot.status === 'free' ? 'free' : 'unavailable',
           });
         }
@@ -212,7 +225,7 @@ function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs:
   return { slots, hasOpenDaySlots, failed };
 }
 
-/* 把连续、同价的可订半小时切片合并成一个时段区间 */
+/* 把连续、同价、同计费单位的可订切片合并成一个时段区间 */
 function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): FreeRange[] {
   const items = [...slots.entries()]
     .filter(([key, meta]) => meta.status === 'free' && (!allowedKeys || allowedKeys.has(key)))
@@ -229,7 +242,8 @@ function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): F
       current !== null &&
       current.venue === item.venue &&
       current.date === item.date &&
-      current.court === item.court;
+      current.court === item.court &&
+      current.unitMinutes === item.unitMinutes;
 
     if (current && sameCourt && current.end === item.start && current.price === item.price) {
       current.end = item.end;
@@ -243,6 +257,7 @@ function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): F
         start: item.start,
         end: item.end,
         price: item.price,
+        unitMinutes: item.unitMinutes,
         slotCount: 1,
         slotKeys: [item.key],
       };
@@ -277,7 +292,7 @@ function buildMessage(
       ? `${formatDateCN(openDate)} 的第 4 天排期已开放。`
       : '以下时段刚刚由「不可预订」变为「可预订」。'
   );
-  lines.push(`监控时段 **${cfg.start}–${cfg.end}**，共 **${count}** 个可订时段（连续半小时已合并）。`);
+  lines.push(`监控时段 **${cfg.start}–${cfg.end}**，共 **${count}** 个可订时段（连续时段已合并）。`);
   lines.push('');
 
   if (count === 0) {
@@ -295,7 +310,8 @@ function buildMessage(
       const [venue = '', date = openDate] = key.split('|');
       lines.push(`**${venue} · ${formatDateCN(date)}**`);
       for (const range of items.slice(0, MAX_LINES_PER_VENUE)) {
-        const price = range.price ? ` · ¥${range.price}/30分钟` : '';
+        const unit = range.unitMinutes === 60 ? '/小时' : '/30分钟';
+        const price = range.price ? ` · ¥${range.price}${unit}` : '';
         lines.push(`• ${range.court} ${range.start}–${range.end}${price}`);
       }
       if (items.length > MAX_LINES_PER_VENUE) {
@@ -455,7 +471,7 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   const windowDates = new Set(allDates);
   const allowed = new Set(cfg.venues);
   const pairs = new Set<string>();
-  for (const venue of VENUES) {
+  for (const venue of ALL_VENUES) {
     if (!allowed.has(venue.key)) continue;
     for (const date of dates) pairs.add(`${venue.id}|${date}`);
   }
