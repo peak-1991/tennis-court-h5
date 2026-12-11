@@ -55,6 +55,8 @@ export interface Court {
   id: number | string;
   name: string;
   step: number;
+  /** 单个时段的计费时长（分钟）；缺省按东信的 30 分钟处理 */
+  unitMinutes?: number;
   slots: Slot[];
 }
 
@@ -64,4 +66,6 @@ export interface Venue {
   name: string;
   short: string;
   bookUrl: string;
+  /** 上游数据协议；缺省为东信加密排期 */
+  source?: 'dongxin' | 'dgstyzx';
 }
