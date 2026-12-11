@@ -1,15 +1,20 @@
 /** 前后端共享类型：Cloudflare 绑定、排期数据 */
 
+/** D1 写操作的返回值，只取并发认领需要的变更行数 */
+export interface D1WriteResult {
+  meta?: { changes?: number };
+}
+
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
   first<T = Record<string, unknown>>(column?: string): Promise<T | null>;
   all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
-  run(): Promise<unknown>;
+  run(): Promise<D1WriteResult>;
 }
 
 export interface D1Database {
   prepare(query: string): D1PreparedStatement;
-  batch(statements: D1PreparedStatement[]): Promise<unknown[]>;
+  batch(statements: D1PreparedStatement[]): Promise<D1WriteResult[]>;
 }
 
 /** wrangler.jsonc 的 vars + D1 绑定 + secret */
