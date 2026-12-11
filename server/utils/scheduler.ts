@@ -27,6 +27,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const BURST_WINDOW_SEC = 150;
 const BURST_ROUNDS = 5;
 const BURST_GAP_MS = 5000;
+/* 常规轮询频率：周一~周五的场地每分钟抓一次，周六/周日的场地每 5 分钟抓一次 */
+const WEEKEND_CHECK_MINUTES = 5;
 /* 放场日报只在放场时间之后的这个窗口内推送，错过就等第二天 */
 const OPEN_REPORT_WINDOW_SEC = 30 * 60;
 const MAX_LINES_PER_VENUE = 8;
@@ -138,9 +140,20 @@ function isBurst(openSec: number): boolean {
   return Math.min(diff, 86400 - diff) <= BURST_WINDOW_SEC;
 }
 
-function formatDateCN(dateKey: string): string {
+/* 日期字符串的星期（0=周日…6=周六），按 UTC 日历算，不受运行时区影响 */
+function dateWeekday(dateKey: string): number {
   const [year = 1970, month = 1, day = 1] = dateKey.split('-').map(Number);
-  const weekday = WEEKDAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()] ?? '';
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+}
+
+function isWeekendDate(dateKey: string): boolean {
+  const weekday = dateWeekday(dateKey);
+  return weekday === 0 || weekday === 6;
+}
+
+function formatDateCN(dateKey: string): string {
+  const [, month = 1, day = 1] = dateKey.split('-').map(Number);
+  const weekday = WEEKDAYS[dateWeekday(dateKey)] ?? '';
   return `${month} 月 ${day} 日（${weekday}）`;
 }
 
@@ -379,13 +392,36 @@ function slotKeyDate(key: string): string {
 }
 
 /*
- * 本轮观察结果的摘要：key + status，排序后取 SHA-256。
- * 和 monitor_state.state_hash 一致说明 slot 集合与状态都没变，
- * 可以直接跳过 slot_state 的逐行读取。
+ * 摘要按日期分段，每段是该日「slot key + status」排序后的 SHA-256。
+ * 周末日期每 5 分钟才抓一次，未抓的日期沿用库里的分段摘要，
+ * 因此部分抓取的轮次不会因为少了几天数据被误判成状态变化。
+ * 整体摘要一致说明 slot 集合与状态都没变，可以跳过 slot_state 的逐行读取。
  */
-async function stateHash(slots: Map<string, SlotMeta>): Promise<string> {
+async function stateHashParts(slots: Map<string, SlotMeta>, dates: string[]): Promise<Map<string, string>> {
+  const lines = new Map<string, string[]>(dates.map((date) => [date, []]));
   const items = [...slots.entries()].sort(([a], [b]) => a.localeCompare(b));
-  return sha256Hex(items.map(([key, meta]) => `${key}=${meta.status}`).join('\n'));
+  for (const [key, meta] of items) lines.get(meta.date)?.push(`${key}=${meta.status}`);
+
+  const parts = new Map<string, string>();
+  for (const [date, bucket] of lines) parts.set(date, await sha256Hex(bucket.join('\n')));
+  return parts;
+}
+
+/* 兼容旧版单一 SHA-256：无法按日期拆分的旧值视为空，下一轮会重建分段摘要 */
+function parseStateHash(raw: string | null): Map<string, string> {
+  const parts = new Map<string, string>();
+  for (const line of (raw || '').split('\n')) {
+    const match = /^(\d{4}-\d{2}-\d{2})=([0-9a-f]{64})$/.exec(line);
+    if (match?.[1] && match[2]) parts.set(match[1], match[2]);
+  }
+  return parts;
+}
+
+function serializeStateHash(parts: Map<string, string>): string {
+  return [...parts.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, hash]) => `${date}=${hash}`)
+    .join('\n');
 }
 
 interface PersistResult {
@@ -465,8 +501,13 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   const today = cnDateKey();
   const allDates = buildDates();
   const openDate = allDates[3] ?? allDates[allDates.length - 1] ?? today;
-  /* 放场窗口只查第 4 天，减少上游请求；常规轮查全部 4 天以检测状态变化 */
-  const dates = burst ? [openDate] : allDates;
+  /*
+   * 常规轮按排期日期分流：周一~周五每分钟查、周六/周日每 5 分钟查一次；
+   * 放场窗口是例外，只查第 4 天并连跑 5 轮，避免放场时刻被降频漏掉。
+   */
+  const secondsOfDay = cnSecondsOfDay();
+  const weekendTick = Math.floor(secondsOfDay / 60) % WEEKEND_CHECK_MINUTES === 0;
+  const dates = burst ? [openDate] : allDates.filter((date) => !isWeekendDate(date) || weekendTick);
   const fetchedDates = new Set(dates);
   const windowDates = new Set(allDates);
   const allowed = new Set(cfg.venues);
@@ -487,7 +528,7 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   const openAt = normalizeHHMM(env.OPEN_AT, '12:00');
   const openSec = parseHHMM(openAt);
   /* 放场日报只在放场时间之后的一小段时间内推送，避免在放场前先推一份空日报 */
-  const sinceOpen = (cnSecondsOfDay() - openSec + 86400) % 86400;
+  const sinceOpen = (secondsOfDay - openSec + 86400) % 86400;
   const inReportWindow = sinceOpen <= OPEN_REPORT_WINDOW_SEC;
 
   const observed = observe(cfg, cache, dates, nowMs, openDate);
@@ -497,7 +538,11 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
     return;
   }
 
-  const hash = await stateHash(observed.slots);
+  const parts = parseStateHash(state.state_hash);
+  for (const [date, part] of await stateHashParts(observed.slots, dates)) parts.set(date, part);
+  /* 超出 4 天窗口的旧分段直接丢弃，避免摘要无限增长 */
+  for (const date of parts.keys()) if (!windowDates.has(date)) parts.delete(date);
+  const hash = serializeStateHash(parts);
   const expectedHash = state.state_hash || '';
   const dirty = hash !== expectedHash;
   let isBaseline = false;
@@ -560,7 +605,8 @@ async function runOnce(env: CloudflareEnv, burst: boolean): Promise<void> {
   const todayPushes = state.push_count_day === today ? state.push_count_today : 0;
   console.log(
     `[scheduler] ${env.ENV_NAME || 'local'} · ${dryRun ? 'DRY-RUN' : 'LIVE'} · ` +
-      `${pairs.size} 排期 · ${burst ? '放场窗口' : '常规'} · 监控 ${cfg.venues.join('+')} ${cfg.start}–${cfg.end} · ` +
+      `${pairs.size} 排期 · ${burst ? '放场窗口' : weekendTick ? '常规+周末' : '常规(仅工作日)'} · ` +
+      `监控 ${cfg.venues.join('+')} ${cfg.start}–${cfg.end} · ` +
       `放场 ${openPushed} · 释放 ${changePushed} · ${isBaseline ? '建基线' : '基线就绪'} · ` +
       `今日推送 ${todayPushes} 条 · 状态读取 ${stateReads} · 状态写入 ${stateWrites}`
   );

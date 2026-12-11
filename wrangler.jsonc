@@ -10,6 +10,7 @@
   "observability": { "enabled": true },
 
   // 定时触发器；实际处理逻辑在 server/plugins/scheduled.ts 的 cloudflare:scheduled hook
+  // 每分钟触发，由 scheduler.ts 按排期日期分流：周一~周五 1 分钟 / 周末 5 分钟
   "triggers": { "crons": ["* * * * *"] },
 
   // 只有一个环境：生产。
