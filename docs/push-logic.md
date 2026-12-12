@@ -68,7 +68,7 @@ Worker 路由
 
 | 项目 | 规则 |
 | --- | --- |
-| 时区 | 全部按北京时间（UTC+8）计算；代码用 `Date.now() + 8h` 处理 |
+| 时区 | 全部按北京时间（UTC+8）计算；代码用 `Date.now() + 8h` 处理，D1 里的时间字段也统一存北京时间字符串 |
 | 监控天数 | 今天起 4 天（今天 / +1 / +2 / +3） |
 | 第 4 天 | `今天 + 3` 为窗口末日；东信约在 12:00 放场，市体育中心在 00:00 进入 3 天可订窗口，但都不再触发日报，只建立状态基线 |
 | 常规轮询 | Cron 每分钟 1 轮，按**排期日期的星期**分流：日期为周一~周五的场地每 1 分钟抓一次；日期为周六/周日的场地每 5 分钟（北京时间分钟数能被 5 整除时）抓一次 |
@@ -170,7 +170,7 @@ Worker 路由
 | --- | --- |
 | `slot_key` | 主键，格式 `场馆id\|日期\|场地id\|开始时间` |
 | `status` | `free` / `unavailable` |
-| `updated_at` | 最后变化时间 |
+| `updated_at` | 最后变化时间，北京时间 `YYYY-MM-DD HH:mm:ss.SSS` |
 
 写入策略：
 
@@ -185,7 +185,7 @@ Worker 路由
 | 字段 | 说明 |
 | --- | --- |
 | `state_hash` | 按日期分段的摘要，每行 `<YYYY-MM-DD>=<该日 slot key+status 的 SHA-256>`；一致时跳过 `slot_state` 全量读取 |
-| `last_push_at` | 最近一次成功推送时间 |
+| `last_push_at` | 最近一次成功推送时间，北京时间 `YYYY-MM-DD HH:mm:ss.SSS` |
 | `push_count_day` | 计数所属的北京时间日期 |
 | `push_count_today` | 当天已推送条数 |
 
@@ -194,6 +194,13 @@ Worker 路由
 分段是为了配合周末降频与失败隔离：本轮没抓的日期沿用库里已有的分段摘要；只抓了部分场馆的日期，用库里失败组合的旧行补进该日分段，再整体比较。这样「只抓工作日日期」或「某数据源失败」的轮次不会因少了几行数据被误判成状态变化，也不会反复触发 `slot_state` 全量读取。失败轮会额外读一次 `slot_state` 来取这些旧行。旧版单一 SHA-256 值无法拆分，会被当作空摘要，随后 1–2 轮自动重建为分段格式。超出 4 天窗口的旧分段会在拼装时丢弃。
 
 库里仍有历史字段 `last_open_push_day` / `last_new_day_push_day`（两类日报的日期占位），当前代码不再读写，也无需为此做迁移或回滚。
+
+### 6.3 时间字段口径
+
+- 时间字段只有两个：`slot_state.updated_at` 和 `monitor_state.last_push_at`，由 `scheduler.ts` 的 `cnTimestamp()` 写入，格式统一为北京时间（UTC+8）的 `YYYY-MM-DD HH:mm:ss.SSS`（不带时区后缀），字典序即时间序，`idx_slot_state_updated` 索引仍可用。
+- 日期类字段（`slot_key` 与 `state_hash` 分段的日期、`push_count_day`、日报占位）本来就是北京日期 `YYYY-MM-DD`，无需转换。
+- 迁移 `0008_beijing_time.sql` 把历史 UTC 字符串（`...T...Z`）转成上述格式：`strftime('%Y-%m-%d %H:%M:%f', 值, '+8 hours')`；只更新仍为 UTC 格式的行，可重复执行。
+- 该迁移应在部署新代码**之后**执行，这样部署前 Cron 最后写入的 UTC 行也会被一次转干净；之后再无 UTC 新值写入。
 
 ## 7. 飞书消息格式
 
@@ -278,16 +285,18 @@ curl "http://127.0.0.1:8787/__scheduled?cron=*+*+*+*+*"
 ## 10. 部署
 
 ```bash
-# 1) 迁移（0007 增加 last_new_day_push_day，首次部署时必须先于部署执行）
-npm run d1:prod
-
-# 2) 飞书凭据（首次或更换机器人时）
+# 1) 飞书凭据（首次或更换机器人时）
 npx wrangler secret put FEISHU_WEBHOOK
 npx wrangler secret put FEISHU_WEBHOOK_SECRET
 
-# 3) 部署
+# 2) 部署新代码（此后新写入的时间都是北京时间）
 npm run deploy
+
+# 3) 迁移（0008 把历史 UTC 时间转成北京时间；放在部署后执行，避免 Cron 又写入 UTC 行）
+npm run d1:prod
 ```
+
+首次在空库上部署时，需先执行 `npm run d1:prod` 建表再部署；已有线上库按上面的顺序即可（0008 只转数据，不改表结构）。
 
 部署后第一次运行只会建立基线，不会把当前已有空位一次性推完。
 
@@ -297,7 +306,7 @@ npm run deploy
 
 - 所有提醒发到**同一个飞书群**，群成员会看到全部提醒；没有按人定制。
 - 没有页面、没有 API、没有订阅表：改监控条件只能改 `wrangler.jsonc` 后重新部署。
-- 迁移 `0006` 删除了旧订阅数据与限流表，此操作不可回滚；迁移 `0007` 为 `monitor_state` 增加 `last_new_day_push_day`，部署前必须先跑 `npm run d1:prod`。
+- 迁移 `0006` 删除了旧订阅数据与限流表，此操作不可回滚；`0007` 为 `monitor_state` 增加 `last_new_day_push_day`；`0008` 把历史 UTC 时间转为北京时间，只改数据、不改表结构，应在部署新代码后执行（详见 6.3）。
 - 飞书机器人限流为 100 次/分钟、5 次/秒；当前每轮最多 1 条释放、常规最多每分钟 1 轮，远低于限制。
 - `state_hash` 一致时不会读取 `slot_state`，但**摘要计算仍会覆盖本轮成功抓取的所有时段**（最多每分钟一次，属正常开销）。
 - 周末日期的场每 5 分钟才观察一次，周末空位释放的最坏发现延迟约 5 分钟。
@@ -318,4 +327,4 @@ npm run deploy
 | `server/utils/notify.ts` | 飞书卡片构造、签名、错误判断 |
 | `server/utils/cloudflare.ts` | 读取 Workers 绑定（请求与定时任务两条路径） |
 | `server/routes/index.get.ts` | 健康检查（无页面） |
-| `migrations/` | 0001–0005 历史迁移，0006 全局监控结构，0007 新增可订日日报占位字段 |
+| `migrations/` | 0001–0005 历史迁移，0006 全局监控结构，0007 新增可订日日报占位字段，0008 历史时间转北京时间 |

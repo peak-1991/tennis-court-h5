@@ -23,6 +23,8 @@ import { bindingsFromTask } from './cloudflare';
  *
  * slot_state 只记录每个 slot 的当前状态，用于检测状态跳变；
  * 状态在推送之前用条件更新认领，推送失败或并发 Cron 都不会重复推送同一批时段。
+ *
+ * 时间字段（slot_state.updated_at、monitor_state.last_push_at）统一写北京时间字符串。
  */
 
 const CN_OFFSET_MS = 8 * 60 * 60 * 1000;
@@ -94,6 +96,11 @@ function changesOf(result: D1WriteResult | undefined): number {
 
 function cnNow(): Date {
   return new Date(Date.now() + CN_OFFSET_MS);
+}
+
+/* D1 里的时间统一存为北京时间（UTC+8）的 YYYY-MM-DD HH:mm:ss.SSS，字典序即时间序 */
+function cnTimestamp(ms = Date.now()): string {
+  return new Date(ms + CN_OFFSET_MS).toISOString().replace('T', ' ').replace('Z', '');
 }
 
 function cnSecondsOfDay(): number {
@@ -353,7 +360,7 @@ async function send(
            push_count_today = CASE WHEN push_count_day = ? THEN push_count_today + 1 ELSE 1 END
      WHERE id = 1`
   )
-    .bind(new Date().toISOString(), today, today)
+    .bind(cnTimestamp(), today, today)
     .run();
   const count = state.push_count_day === today ? state.push_count_today || 0 : 0;
   state.push_count_day = today;
@@ -540,7 +547,7 @@ async function runOnce(env: CloudflareEnv): Promise<void> {
   }
 
   const nowMs = Date.now();
-  const now = new Date(nowMs).toISOString();
+  const now = cnTimestamp(nowMs);
   const dryRun = env.DRY_RUN === 'true';
   /* observe 会跳过 cache 为 null 的组合，其余组合全部照常观察 */
   const observed = observe(cfg, cache, dates, nowMs);
