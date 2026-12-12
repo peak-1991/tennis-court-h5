@@ -27,10 +27,6 @@ export interface CloudflareEnv {
   FEISHU_WEBHOOK_SECRET?: string;
   DONGXIN_PRIVATE_KEY?: string;
   ENV_NAME?: string;
-  /** 东信每天放出第 4 天排期的时间，格式 HH:MM */
-  OPEN_AT?: string;
-  /** dgstyzx 第 4 天进入可订窗口的时间，格式 HH:MM（默认 00:00） */
-  NEW_DAY_AT?: string;
   DRY_RUN?: string;
   /** 监控的场馆 key，逗号分隔；留空表示全部 */
   WATCH_VENUES?: string;
