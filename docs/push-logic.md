@@ -221,7 +221,7 @@ Worker 路由
 - 时间字段只有两个：`slot_state.updated_at` 和 `monitor_state.last_push_at`，由 `scheduler.ts` 的 `cnTimestamp()` 写入，格式统一为北京时间（UTC+8）的 `YYYY-MM-DD HH:mm:ss.SSS`（不带时区后缀），字典序即时间序，`idx_slot_state_updated` 索引仍可用。
 - 日期类字段（`slot_key` 与 `state_hash` 分段的日期、`push_count_day`）本来就是北京日期 `YYYY-MM-DD`，无需转换。
 - 迁移 `0008_beijing_time.sql` 把历史 UTC 字符串（`...T...Z`）转成上述格式：`strftime('%Y-%m-%d %H:%M:%f', 值, '+8 hours')`；只更新仍为 UTC 格式的行，可重复执行。
-- 该迁移应在部署新代码**之后**执行，这样部署前 Cron 最后写入的 UTC 行也会被一次转干净；之后再无 UTC 新值写入。
+- 该迁移按第 10 节顺序在部署新代码**之前**应用；`wrangler d1 migrations apply` 不会重复执行已记录的迁移，若部署前老代码又写入 UTC 行，需用 `wrangler d1 execute --remote` 手动补转，之后再无 UTC 新值写入。
 
 ## 7. 飞书消息格式
 
@@ -324,12 +324,16 @@ npm run d1:prod
 
 # 3) 部署新代码（此后新写入的时间都是北京时间）
 npm run deploy
-
-# 4) 再跑一次迁移，把部署前最后一轮 Cron 写入的 UTC 行也转干净（0008 可重复执行）
-npm run d1:prod
 ```
 
 首次在空库上部署时，第 2 步就是建表，之后照常部署。加列/删列都不影响仍在运行的老代码（老代码不读写 `pending_push`，也不读写两个日报占位字段），所以先迁移再部署是安全的。
+
+`wrangler d1 migrations apply` 按 `d1_migrations` 记录执行，**已应用的迁移不会重跑**，所以部署后再执行 `npm run d1:prod` 只会显示 `No migrations to apply!`。若怀疑部署前老代码又写入了 UTC 格式时间，用下面的命令检查/手动补转（`0008` 的 SQL 本身可重复执行）：
+
+```bash
+npx wrangler d1 execute tennis-court-h5-prod --remote --command \
+  "SELECT SUM(CASE WHEN updated_at LIKE '____-__-__T__:__:__%Z' THEN 1 ELSE 0 END) AS utc_rows FROM slot_state"
+```
 
 部署后第一次运行只会建立基线，不会把当前已有空位一次性推完。
 
