@@ -365,7 +365,7 @@ npx wrangler d1 execute tennis-court-h5-prod --remote --command \
 | `server/utils/schedule.ts` | 东信排期抓取、RSA/AES 解密、场馆定义 |
 | `server/utils/schedule-dgstyzx.ts` | 市体育中心独立数据协议（明文排期、晚间 2 小时块归一化） |
 | `server/utils/notify.ts` | 飞书卡片构造、签名、错误判断 |
-| `server/utils/cloudflare.ts` | 读取 Workers 绑定（请求与定时任务两条路径） |
+| `server/utils/cloudflare.ts` | 定时任务 env 缺失时读取 Workers 绑定的兜底（`bindingsFromTask`） |
 | `server/routes/index.get.ts` | 健康检查（无页面） |
 | `migrations/` | 0001–0005 历史迁移，0006 全局监控结构，0007 新增可订日日报占位字段，0008 历史时间转北京时间，0009 增加 `pending_push` 重试队列列，0010 删除两个日报占位字段 |
 

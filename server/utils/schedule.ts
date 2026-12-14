@@ -10,37 +10,9 @@ const API_BASE = 'https://api3.dongxinwl.cn';
 const FALLBACK_PKCS1 =
   'MIICXQIBAAKBgQDYM45HOibWgNg8YmprFihh+2BAk6PuxSN5Ab1nuOoc0wkbAyy1aYn+jD7WctfRJH7mxHqjuRkO0BLX3R28D40DX7o68G7R6JnLlak5puK3a+chPcAEbF9Ne5ym74npXXRoKsiYX1WFMk51tjKQFiLsdX2ondYHhjY3N6GVS7Oc0wIDAQABAoGBALblPlpxDkPt8X97vgzjTLw+3FkkzMyDxxNp7mHdY2eI+633TI4XPx6wY8QkmQAbQKNV2W3Bezo1uYsVSj86ZI3E3MSV0Mcc6BcN520nCdLNv/A+lBZka6Skz6tPm2zEYXyAPzCIzZlPp66P/OA+EYlAxhW8iCS4TM/xFnFE4nCxAkEA8z4aaFTE9v1+nWn0auZn06YNCh3nFBOnJEwjGdvTlCq7let3BoL91uPEKOrZtRqL3gnsMweP53OFSlwMBTqXqwJBAOOKYkhPHF9UxoMbjusn7vFYimJ/48MW4WR36A+zTRm4HwX8OcThiP/waCAlyVMx7cxw8wQ88eY5M91GVolUx3kCQFZ01nIK309i3qQYyvVMG89QkAXuhvnN2nS+UyOXzOY3IiGxZcb8vDirEEfy4ZrLardrE3c30uBTYScC/IrHPq0CQQCTwV/y7pRQ/17s8i9LWqIZzNIIBl4jaC8yq35g+6C8a8iRfWkSBRaOhFFJVuA2Cv0NPedAwEagplKchLla8leZAkBgGR0MFbCVTKyuOmeyipBk9xDOiDxR4thoYtrxVaUs6GVLFsRZUSt/06qodFERG1c2Vmh1XTlvjikcnUHncm0g';
 
-/*
- * 订场页 /book 需要 Bearer token，只能由站点的微信授权入口写入。
- * topId 必须用场馆组 spId，不能用场馆 stId。
- */
-const AUTH_ENTRY = 'https://api3.dongxinwl.cn/api-uaa/social/weixin/login';
-
-function authEntryUrl(spId: number): string {
-  return `${AUTH_ENTRY}?clientId=h5Athlete&topId=${spId}&redirectCode=0`;
-}
-
-interface VenueInfo extends Venue {
-  spId: number;
-}
-
-const VENUES: VenueInfo[] = [
-  {
-    id: 100026001001,
-    spId: 100026001000,
-    key: 'binjiang',
-    name: '滨江体育公园小球项目（万江）',
-    short: '滨江体育公园',
-    bookUrl: authEntryUrl(100026001000),
-  },
-  {
-    id: 100026001004,
-    spId: 100026001000,
-    key: 'tennis-center',
-    name: '网球中心（东城区八一路）',
-    short: '网球中心',
-    bookUrl: authEntryUrl(100026001000),
-  },
+const VENUES: Venue[] = [
+  { id: 100026001001, key: 'binjiang', short: '滨江体育公园' },
+  { id: 100026001004, key: 'tennis-center', short: '网球中心' },
 ];
 
 /* ---------- 纯 BigInt RSA（PKCS#1 v1.5）解密 ---------- */
@@ -206,17 +178,11 @@ interface RawSlot {
 interface RawField {
   fieldId: number | string;
   fieldName: string;
-  step?: number;
   timeList?: RawSlot[];
 }
 
-export interface ScheduleRaw {
+interface ScheduleRaw {
   fieldList?: RawField[];
-  step?: number;
-  scheduleDate?: string;
-  startTime?: string;
-  endTime?: string;
-  serverTime?: string;
   enData?: string;
   enKey?: string;
 }
@@ -226,16 +192,6 @@ async function decryptPayload(enData: string, enKey: string, env?: CloudflareEnv
   const aesKey = rsaDecrypt(enKey, base64);
   const cipherBytes = Uint8Array.from(atob(enData), (char) => char.charCodeAt(0));
   return JSON.parse(await aesEcbDecrypt(cipherBytes, aesKey)) as ScheduleRaw;
-}
-
-/* 以北京时间生成未来 count 天 */
-function buildDates(count: number): string[] {
-  const shanghai = new Date(Date.now() + 8 * 60 * 60 * 1000);
-  const base = Date.UTC(shanghai.getUTCFullYear(), shanghai.getUTCMonth(), shanghai.getUTCDate());
-
-  return Array.from({ length: count }, (_, index) =>
-    new Date(base + index * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
-  );
 }
 
 interface ScheduleResponse extends ScheduleRaw {
@@ -267,7 +223,6 @@ function normalizeCourts(raw: ScheduleRaw): Court[] {
   return (raw.fieldList || []).map((field) => ({
     id: field.fieldId,
     name: field.fieldName,
-    step: field.step || raw.step || 30,
     slots: (field.timeList || []).map((slot): Slot => {
       const status = Number(slot.fieldStatus);
       const state: Slot['status'] = status === 1 ? 'free' : status === 2 ? 'booked' : 'closed';
@@ -282,4 +237,4 @@ function normalizeCourts(raw: ScheduleRaw): Court[] {
 }
 
 /* 供 server/utils/scheduler.ts 复用同一套排期抓取与解密逻辑 */
-export { VENUES, buildDates, fetchSchedule, normalizeCourts };
+export { VENUES, fetchSchedule, normalizeCourts };
