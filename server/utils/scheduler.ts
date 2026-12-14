@@ -93,7 +93,6 @@ interface PendingMessage extends PushMessage {
 
 interface MonitorState {
   state_hash: string | null;
-  last_push_at: string | null;
   push_count_day: string | null;
   push_count_today: number;
   /** monitor_state.pending_push：JSON 序列化的 PendingMessage[] */
@@ -369,7 +368,7 @@ function buildMessage(ranges: FreeRange[], cfg: WatchConfig): PushMessage {
 
 async function loadState(env: CloudflareEnv): Promise<MonitorState> {
   const row = await env.DB.prepare(
-    `SELECT state_hash, last_push_at, push_count_day, push_count_today, pending_push
+    `SELECT state_hash, push_count_day, push_count_today, pending_push
        FROM monitor_state WHERE id = 1`
   ).first<MonitorState>();
   if (row) return row;
@@ -377,7 +376,6 @@ async function loadState(env: CloudflareEnv): Promise<MonitorState> {
   await env.DB.prepare('INSERT INTO monitor_state (id) VALUES (1) ON CONFLICT(id) DO NOTHING').run();
   return {
     state_hash: null,
-    last_push_at: null,
     push_count_day: null,
     push_count_today: 0,
     pending_push: null,

@@ -22,9 +22,7 @@ export const DGSTYZX_VENUES: Venue[] = [
   {
     id: 5,
     key: 'sports-center',
-    name: '市体育中心室外网球场（南城体育路3号）',
     short: '市体育中心',
-    bookUrl: 'weixin://',
     source: 'dgstyzx',
   },
 ];
@@ -140,7 +138,6 @@ export async function fetchDgstyzxSchedule(gymId: number, date: string): Promise
     .map((item): Court => ({
       id: item.site!.id,
       name: item.site!.name,
-      step: BILL_UNIT_MINUTES,
       unitMinutes: BILL_UNIT_MINUTES,
       slots: normalizeSlots((item.sch ?? []).filter((slot) => Boolean(slot.start_time && slot.end_time))),
     }));

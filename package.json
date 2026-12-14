@@ -6,12 +6,10 @@
   "scripts": {
     "dev": "nuxt dev",
     "build": "nuxt build",
-    "generate": "nuxt generate",
     "postinstall": "nuxt prepare",
     "typecheck": "nuxt typecheck",
     "preview": "nuxt build && wrangler dev --test-scheduled",
     "deploy": "nuxt build && wrangler deploy",
-    "cf-typegen": "wrangler types",
     "d1:setup": "node scripts/setup-d1.mjs",
     "d1:local": "wrangler d1 migrations apply tennis-court-h5-prod --local -y --persist-to .wrangler/state",
     "d1:prod": "wrangler d1 migrations apply tennis-court-h5-prod --remote -y"
