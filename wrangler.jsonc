@@ -20,6 +20,8 @@
     "ENV_NAME": "production",
     "DRY_RUN": "false",
     "WATCH_VENUES": "binjiang,tennis-center,sports-center",
+    // 推送开关：只列在这里的场馆会发飞书消息；网球中心暂时关闭，但仍照常监控与维护状态基线
+    "PUSH_VENUES": "binjiang,sports-center",
     "WATCH_START": "18:00",
     "WATCH_END": "22:00"
   },
