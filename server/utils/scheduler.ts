@@ -9,7 +9,9 @@ import { bindingsFromTask } from './cloudflare';
  * 定时监控（由 server/plugins/scheduled.ts 的 cloudflare:scheduled hook 调用）
  *
  * 没有页面与订阅表：监控范围由环境变量固定（WATCH_VENUES / WATCH_START / WATCH_END），
- * 所有提醒统一推送到 FEISHU_WEBHOOK 对应的飞书群。
+ * 推送开关由 PUSH_VENUES 固定；所有提醒统一推送到 FEISHU_WEBHOOK 对应的飞书群。
+ * PUSH_VENUES 只决定哪些场馆的消息允许发出：被关闭的场馆照常抓取、观察、落库，
+ * 状态基线持续推进，重新打开开关时不会把存量空位当成「新释放」补发。
  *
  * 只有一类推送：空位释放 —— 某个 slot 从「不可预订」变成「可预订」时，推一遍新释放的时段。
  * 东信放场日报（12:00）与市体育中心新增可订日（00:00）两类日报已取消，连同它们的
@@ -22,7 +24,8 @@ import { bindingsFromTask } from './cloudflare';
  * 其它组合照常判定与推送，不会因一个接口抖动掐掉全部提醒。
  *
  * slot_state 只记录每个 slot 的当前状态，用于检测状态跳变；
- * 状态在推送之前用条件更新认领，推送失败或并发 Cron 都不会重复推送同一批时段。
+ * 状态在推送之前用条件更新认领，推送失败或并发 Cron 都不会重复推送同一批时段；
+ * 推送失败的消息进入 monitor_state.pending_push 队列，下一轮用条件更新认领后重试。
  *
  * 时间字段（slot_state.updated_at、monitor_state.last_push_at）统一写北京时间字符串。
  */
@@ -32,6 +35,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /* 常规轮询频率：周一~周五的场地每分钟抓一次，周六/周日的场地每 5 分钟抓一次 */
 const WEEKEND_CHECK_MINUTES = 5;
 const MAX_LINES_PER_VENUE = 8;
+/* 推送失败后的重试上限与队列上限，避免一条坏消息无限重试或队列无限增长 */
+const MAX_PUSH_ATTEMPTS = 3;
+const MAX_PENDING_MESSAGES = 10;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /* 两个数据源共用同一套 Court[] 契约：调度与推送不区分协议，只在抓取时按 source 分发 */
@@ -78,11 +84,20 @@ interface PushMessage {
   body: string;
 }
 
+/** 推送失败后存进队列的消息，attempts 为已尝试发送的次数 */
+interface PendingMessage extends PushMessage {
+  attempts: number;
+  /** 该消息涉及的场馆 key，重试时按当前开关决定是否丢弃 */
+  venueKeys: string[];
+}
+
 interface MonitorState {
   state_hash: string | null;
   last_push_at: string | null;
   push_count_day: string | null;
   push_count_today: number;
+  /** monitor_state.pending_push：JSON 序列化的 PendingMessage[] */
+  pending_push: string | null;
 }
 
 function errorMessage(err: unknown): string {
@@ -119,7 +134,9 @@ function buildDates(): string[] {
 }
 
 function normalizeHHMM(value: string | undefined, fallback: string): string {
-  return value && /^\d{2}:\d{2}$/.test(value) ? value : fallback;
+  if (!value || !/^\d{2}:\d{2}$/.test(value)) return fallback;
+  const [hour = 0, minute = 0] = value.split(':').map(Number);
+  return hour < 24 && minute < 60 ? value : fallback;
 }
 
 /* 北京时间某日 hh:mm 对应的真实时间戳 */
@@ -158,6 +175,35 @@ function watchConfig(env: CloudflareEnv): WatchConfig {
   const start = normalizeHHMM(env.WATCH_START, '18:00');
   const end = normalizeHHMM(env.WATCH_END, '22:00');
   return start < end ? { venues, start, end } : { venues, start: '18:00', end: '22:00' };
+}
+
+/*
+ * 推送开关：只列在 PUSH_VENUES 里的场馆允许发飞书消息。
+ * 未配置或全非法时回退为全部允许（与 WATCH_VENUES 相同口径，避免配置笔误静默停发）；
+ * 显式写 none/off 则关闭全部推送，监控与状态基线照常运行。
+ */
+function pushVenues(env: CloudflareEnv): Set<string> {
+  const raw = (env.PUSH_VENUES ?? '').trim();
+  if (/^(none|off)$/i.test(raw)) return new Set();
+  const allowed = ALL_VENUES.map((venue) => venue.key);
+  const configured = raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => allowed.includes(item));
+  return new Set(configured.length ? configured : allowed);
+}
+
+/* slot_key 的第一段是场馆 id，用它判断该时段属于哪个推送开关 */
+function venueKeyOf(slotKey: string): string {
+  const id = Number(slotKey.split('|')[0]);
+  return ALL_VENUES.find((venue) => venue.id === id)?.key ?? '';
+}
+
+/* 已合并时段用的是场馆简称，映射回 key 供重试消息记录推送开关归属 */
+function venueKeysOf(ranges: FreeRange[]): string[] {
+  return [
+    ...new Set(ranges.map((range) => ALL_VENUES.find((venue) => venue.short === range.venue)?.key ?? '')),
+  ].filter(Boolean);
 }
 
 /* 按 (venueId|date) 去重抓取，避免同一轮重复请求上游；按 source 分发到各自的数据协议 */
@@ -204,16 +250,20 @@ function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs:
         const unitMinutes = court.unitMinutes ?? 30;
         const ordered = [...(court.slots || [])].sort((a, b) => a.start.localeCompare(b.start));
         for (const slot of ordered) {
-          if (slot.start < cfg.start || slot.end > cfg.end) continue;
-          if (cnStamp(date, slot.end) <= nowMs) continue;
+          /* 与监控窗口取交集：跨界时段不再整段丢弃，只观察落在窗口内的部分 */
+          const start = slot.start < cfg.start ? cfg.start : slot.start;
+          const end = slot.end > cfg.end ? cfg.end : slot.end;
+          if (start >= end) continue;
+          if (cnStamp(date, end) <= nowMs) continue;
 
+          /* slot_key 仍用上游原始起点，保证裁剪前后状态与摘要稳定 */
           const key = `${venue.id}|${date}|${court.id}|${slot.start}`;
           slots.set(key, {
             venue: venue.short,
             date,
             court: court.name,
-            start: slot.start,
-            end: slot.end,
+            start,
+            end,
             price: slot.price,
             unitMinutes,
             source,
@@ -281,6 +331,7 @@ function buildMessage(ranges: FreeRange[], cfg: WatchConfig): PushMessage {
   lines.push('');
   lines.push('以下时段刚刚由「不可预订」变为「可预订」。');
   lines.push(`监控时段 **${cfg.start}–${cfg.end}**，共 **${count}** 个可订时段（连续时段已合并）。`);
+  lines.push('价格均为该场地的**单价**，不是整个时段的总价。');
   lines.push('');
 
   if (count === 0) {
@@ -318,7 +369,7 @@ function buildMessage(ranges: FreeRange[], cfg: WatchConfig): PushMessage {
 
 async function loadState(env: CloudflareEnv): Promise<MonitorState> {
   const row = await env.DB.prepare(
-    `SELECT state_hash, last_push_at, push_count_day, push_count_today
+    `SELECT state_hash, last_push_at, push_count_day, push_count_today, pending_push
        FROM monitor_state WHERE id = 1`
   ).first<MonitorState>();
   if (row) return row;
@@ -329,6 +380,7 @@ async function loadState(env: CloudflareEnv): Promise<MonitorState> {
     last_push_at: null,
     push_count_day: null,
     push_count_today: 0,
+    pending_push: null,
   };
 }
 
@@ -366,6 +418,134 @@ async function send(
   state.push_count_day = today;
   state.push_count_today = count + 1;
   return true;
+}
+
+/* ---------- 推送失败重试队列（monitor_state.pending_push） ---------- */
+
+function parsePending(raw: string | null): PendingMessage[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is PendingMessage =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as PendingMessage).title === 'string' &&
+        typeof (item as PendingMessage).body === 'string' &&
+        Number.isFinite((item as PendingMessage).attempts) &&
+        Array.isArray((item as PendingMessage).venueKeys)
+    );
+  } catch {
+    console.warn('[scheduler] 待推送队列格式异常，按空队列处理');
+    return [];
+  }
+}
+
+/* 空队列写 NULL；超出上限时只保留最早的若干条 */
+function serializePending(queue: PendingMessage[]): string | null {
+  return queue.length ? JSON.stringify(queue.slice(0, MAX_PENDING_MESSAGES)) : null;
+}
+
+/* 队列的 compare-and-set：旧值被并发轮次改过时不写回，也不算认领成功 */
+async function casPending(
+  env: CloudflareEnv,
+  oldRaw: string,
+  next: string | null,
+  state: MonitorState
+): Promise<boolean> {
+  const result = await env.DB.prepare(
+    `UPDATE monitor_state SET pending_push = ?
+      WHERE id = 1 AND COALESCE(pending_push, '') = ?`
+  )
+    .bind(next, oldRaw)
+    .run();
+  if (changesOf(result) === 0) return false;
+  state.pending_push = next;
+  return true;
+}
+
+async function reloadPending(env: CloudflareEnv, state: MonitorState): Promise<string> {
+  const row = await env.DB.prepare('SELECT pending_push FROM monitor_state WHERE id = 1').first<{
+    pending_push: string | null;
+  }>();
+  state.pending_push = row?.pending_push ?? null;
+  return state.pending_push ?? '';
+}
+
+/* 按内容移除已认领的队首；并发入队后仍能正确清理 */
+async function dropPendingHead(
+  env: CloudflareEnv,
+  claimed: PendingMessage,
+  state: MonitorState
+): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const raw = await reloadPending(env, state);
+    const queue = parsePending(state.pending_push);
+    const index = queue.findIndex(
+      (item) => item.title === claimed.title && item.body === claimed.body && item.attempts === claimed.attempts
+    );
+    if (index < 0) return;
+    queue.splice(index, 1);
+    if (await casPending(env, raw, serializePending(queue), state)) return;
+  }
+  console.warn('[scheduler] 待推送队列清理遇到并发冲突，下轮会继续处理');
+}
+
+/* 每轮开头最多重试队首 1 条，返回成功推送的条数 */
+async function retryPending(
+  env: CloudflareEnv,
+  dryRun: boolean,
+  today: string,
+  state: MonitorState,
+  pushOn: Set<string>
+): Promise<number> {
+  const queue = parsePending(state.pending_push);
+  const head = queue[0];
+  if (!head) return 0;
+
+  const allClosed = head.venueKeys.length > 0 && head.venueKeys.every((key) => !pushOn.has(key));
+  if (head.attempts >= MAX_PUSH_ATTEMPTS || allClosed) {
+    console.warn(`[scheduler] 放弃待推送消息（重试超限或场馆开关全关）：${head.title}`);
+    await dropPendingHead(env, head, state);
+    return 0;
+  }
+
+  const claimed: PendingMessage = { ...head, attempts: head.attempts + 1 };
+  const claimedRaw = serializePending([claimed, ...queue.slice(1)])!;
+  /* 只有 CAS 成功的轮次才拿到这条消息的发送权 */
+  if (!(await casPending(env, state.pending_push ?? '', claimedRaw, state))) return 0;
+
+  if (await send(env, head, dryRun, today, state)) {
+    await dropPendingHead(env, claimed, state);
+    return 1;
+  }
+  console.warn(`[scheduler] 推送重试失败（第 ${claimed.attempts}/${MAX_PUSH_ATTEMPTS} 次）：${head.title}`);
+  return 0;
+}
+
+/* 本轮新消息推送失败时入队；并发冲突时以最新队列值再试一次 */
+async function enqueuePending(
+  env: CloudflareEnv,
+  message: PushMessage,
+  venueKeys: string[],
+  state: MonitorState
+): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const raw = state.pending_push ?? '';
+    const queue = parsePending(state.pending_push);
+    if (queue.length >= MAX_PENDING_MESSAGES) {
+      console.error(`[scheduler] 待推送队列已满，丢弃：${message.title}`);
+      return;
+    }
+    queue.push({ ...message, attempts: 1, venueKeys });
+    if (await casPending(env, raw, serializePending(queue), state)) {
+      console.warn(`[scheduler] 推送失败，消息已入队待重试：${message.title}`);
+      return;
+    }
+    await reloadPending(env, state);
+  }
+  console.error(`[scheduler] 待推送队列并发冲突，消息未能入队：${message.title}`);
 }
 
 function slotKeyDate(key: string): string {
@@ -491,7 +671,15 @@ async function runOnce(env: CloudflareEnv): Promise<void> {
 
   const cfg = watchConfig(env);
   const state = await loadState(env);
+  const pushOn = pushVenues(env);
+  const dryRun = env.DRY_RUN === 'true';
   const today = cnDateKey();
+
+  /* 轮首：重试上一轮推送失败的消息（每轮最多 1 条，避免刷屏） */
+  const retried = parsePending(state.pending_push).length
+    ? await retryPending(env, dryRun, today, state, pushOn)
+    : 0;
+
   const allDates = buildDates();
   const secondsOfDay = cnSecondsOfDay();
 
@@ -548,7 +736,6 @@ async function runOnce(env: CloudflareEnv): Promise<void> {
 
   const nowMs = Date.now();
   const now = cnTimestamp(nowMs);
-  const dryRun = env.DRY_RUN === 'true';
   /* observe 会跳过 cache 为 null 的组合，其余组合全部照常观察 */
   const observed = observe(cfg, cache, dates, nowMs);
   const fetchedDates = new Set(dates);
@@ -575,7 +762,7 @@ async function runOnce(env: CloudflareEnv): Promise<void> {
     /*
      * 状态先落库、且用条件更新认领：
      * 只有真正把 unavailable 改成 free 的轮次才拿到这批 slot 的推送权，
-     * 并发 Cron / 重试不会把同一批时段各推一次。推送失败也不重试。
+     * 并发 Cron 不会把同一批时段各推一次；推送失败的消息入队，下一轮认领重试。
      */
     const persisted = await persistState(
       env,
@@ -598,22 +785,28 @@ async function runOnce(env: CloudflareEnv): Promise<void> {
     if (changesOf(claimedHash) > 0) state.state_hash = hash;
   }
 
-  let changePushed = 0;
+  let changePushed = retried;
 
-  /* 本轮真正认领的不可订 → 可订 */
-  if (transitions.length > 0) {
-    const ranges = mergeRanges(observed, new Set(transitions));
-    if (await send(env, buildMessage(ranges, cfg), dryRun, today, state)) {
-      changePushed += 1;
+  /* 本轮真正认领的不可订 → 可订，按推送开关过滤；关闭的场馆照常落库，只是不发消息 */
+  const pushable = transitions.filter((key) => pushOn.has(venueKeyOf(key)));
+  const suppressed = transitions.length - pushable.length;
+  if (pushable.length > 0) {
+    const ranges = mergeRanges(observed, new Set(pushable));
+    if (ranges.length > 0) {
+      const message = buildMessage(ranges, cfg);
+      if (await send(env, message, dryRun, today, state)) changePushed += 1;
+      else await enqueuePending(env, message, venueKeysOf(ranges), state);
     }
   }
 
+  const pendingCount = parsePending(state.pending_push).length;
   const todayPushes = state.push_count_day === today ? state.push_count_today : 0;
   console.log(
     `[scheduler] ${env.ENV_NAME || 'local'} · ${dryRun ? 'DRY-RUN' : 'LIVE'} · ` +
       `${pairs.size} 排期 · ${weekendTick ? '常规+周末' : '常规(仅工作日)'} · ` +
       `监控 ${cfg.venues.join('+')} ${cfg.start}–${cfg.end} · ` +
-      `释放 ${changePushed} · ` +
+      `推送 ${[...pushOn].join('+') || '全关'} · ` +
+      `释放 ${changePushed}（含重试 ${retried}）· 开关拦截 ${suppressed} · 待重试 ${pendingCount} · ` +
       `抓取失败 ${failedPairs.length} · ${isBaseline ? '建基线' : '基线就绪'} · ` +
       `今日推送 ${todayPushes} 条 · 状态读取 ${stateReads} · 状态写入 ${stateWrites}`
   );

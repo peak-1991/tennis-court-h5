@@ -11,7 +11,7 @@ import { runScheduler } from '../utils/scheduler';
  */
 export default defineNitroPlugin((nitroApp) => {
   nitroApp.hooks.hook('cloudflare:scheduled', async ({ env, context }) => {
-    if (!env) return;
+    /* 不在这里拦截 env：runScheduler 会优先用 env，缺失时由 bindingsFromTask(context) 兜底 */
     await runScheduler(env, context);
   });
 });

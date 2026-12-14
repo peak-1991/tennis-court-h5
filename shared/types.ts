@@ -30,6 +30,8 @@ export interface CloudflareEnv {
   DRY_RUN?: string;
   /** 监控的场馆 key，逗号分隔；留空表示全部 */
   WATCH_VENUES?: string;
+  /** 允许推送的场馆 key，逗号分隔；只影响发消息，不影响监控与状态基线 */
+  PUSH_VENUES?: string;
   /** 监控时段起止，格式 HH:MM */
   WATCH_START?: string;
   WATCH_END?: string;
