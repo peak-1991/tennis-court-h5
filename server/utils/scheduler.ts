@@ -34,7 +34,6 @@ const CN_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /* 常规轮询频率：周一~周五的场地每分钟抓一次，周六/周日的场地每 5 分钟抓一次 */
 const WEEKEND_CHECK_MINUTES = 5;
-const MAX_LINES_PER_VENUE = 8;
 /* 推送失败后的重试上限与队列上限，避免一条坏消息无限重试或队列无限增长 */
 const MAX_PUSH_ATTEMPTS = 3;
 const MAX_PENDING_MESSAGES = 10;
@@ -423,11 +422,9 @@ function buildMessage(ranges: FreeRange[], cfg: WatchConfig): PushMessage {
     for (const [key, items] of groups) {
       const [venue = '', date = ''] = key.split('|');
       lines.push(`**${venue} · ${formatDateCN(date)}**`);
-      for (const range of items.slice(0, MAX_LINES_PER_VENUE)) {
+      /* 不限制行数：最坏情况（两馆 4 天全部时段同时释放）请求体约 7 KB，远低于飞书 20 KB 上限 */
+      for (const range of items) {
         lines.push(`• ${range.court} ${range.start}–${range.end}${rangePriceLabel(range)}`);
-      }
-      if (items.length > MAX_LINES_PER_VENUE) {
-        lines.push(`• 另有 ${items.length - MAX_LINES_PER_VENUE} 个时段，详见订场页`);
       }
       lines.push('');
     }
