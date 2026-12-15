@@ -6,11 +6,12 @@
  *
  * 计费规则（gym/info?gym_id=5）：
  *  - site_bill_unit = 60，price 是「元/小时」；
- *  - 白天 1 小时起订；晚间「两小时起订」，只有 18:00–20:00、20:00–22:00 两个可订块；
- *  - 上游把 20:00–22:00 拆成 20:00–21:00、21:00–22:00 两行，
- *    必须两行都空闲才算可订，否则单独推一小时会误导用户。
+ *  - 白天 1 小时起订；
+ *  - 晚间 18:00–20:00 上游就是一条 2 小时行，只能整段预订；
+ *  - 晚间 20:00–22:00 上游拆成 20:00–21:00、21:00–22:00 两行，
+ *    实际支持单小时预订（线上存在「20:00 已订 / 21:00 空闲」的场地），两行各自独立提醒。
  *
- * 这里直接归一化成共享的 Court[]：晚间输出 2 小时块，白天保留 1 小时切片，
+ * 这里直接归一化成共享的 Court[]：18:00–20:00 输出 2 小时块，其余保留 1 小时切片，
  * 让 scheduler.ts 的观察、合并与飞书卡片保持不变。
  */
 import type { Court, Slot, Venue } from '../../shared/types';
@@ -30,11 +31,8 @@ export const DGSTYZX_VENUES: Venue[] = [
 /** site_bill_unit=60：价格按小时显示；不是时段长度 */
 const BILL_UNIT_MINUTES = 60;
 
-/** 晚间「两小时起订」的两个可订块（顺序即时间顺序） */
-const EVENING_BLOCKS = [
-  { start: '18:00', end: '20:00' },
-  { start: '20:00', end: '22:00' },
-] as const;
+/** 只能整段预订的 2 小时块：上游本身就是一条 2 小时行，拆不开 */
+const EVENING_BLOCKS = [{ start: '18:00', end: '20:00' }] as const;
 
 interface RawSlot {
   start_time: string;
@@ -71,9 +69,9 @@ function priceOf(raw: RawSlot): number {
 
 /**
  * 归一化一片场地的时段表：
- *  - 晚间按 EVENING_BLOCKS 拼块，只有「块内切片连续、同价且全部可订」才输出 free；
- *  - 晚间的原始 1 小时切片一律不单独输出，避免出现订不了的单小时提醒；
- *  - 白天（18:00 之前）保持 1 小时切片。
+ *  - EVENING_BLOCKS 覆盖的区间按整段处理：只有「块内切片连续、同价且全部可订」才输出 free；
+ *  - 落在块区间内的原始切片一律不单独输出，避免出现订不了的碎片时段；
+ *  - 其余时段（白天，以及支持单小时预订的 20:00–21:00、21:00–22:00）保持原始 1 小时切片。
  */
 function normalizeSlots(rawSlots: RawSlot[]): Slot[] {
   const byStart = new Map<string, RawSlot>();
@@ -82,7 +80,12 @@ function normalizeSlots(rawSlots: RawSlot[]): Slot[] {
     byStart.set(raw.start_time.slice(0, 5), raw);
   }
 
-  const eveningStart = EVENING_BLOCKS[0]?.start ?? '18:00';
+  const inBlock = (raw: RawSlot): boolean => {
+    const start = raw.start_time.slice(0, 5);
+    const end = raw.end_time.slice(0, 5);
+    return EVENING_BLOCKS.some((block) => start >= block.start && end <= block.end);
+  };
+
   const blocks: Slot[] = [];
 
   for (const block of EVENING_BLOCKS) {
@@ -107,14 +110,15 @@ function normalizeSlots(rawSlots: RawSlot[]): Slot[] {
       end: block.end,
       price,
       status: allFree && samePrice ? 'free' : anyReserved ? 'booked' : 'closed',
+      /* 两小时起订：整块必须连续预订，推送卡片按整段总价展示 */
+      continuous: true,
+      bookingBlock: `${block.start}-${block.end}`,
     });
   }
 
-  const daytime = rawSlots
-    .filter((raw) => Boolean(raw.start_time && raw.end_time) && raw.start_time.slice(0, 5) < eveningStart)
-    .map(toSlot);
+  const singles = rawSlots.filter((raw) => Boolean(raw.start_time && raw.end_time) && !inBlock(raw)).map(toSlot);
 
-  return [...daytime, ...blocks].sort((a, b) => a.start.localeCompare(b.start));
+  return [...singles, ...blocks].sort((a, b) => a.start.localeCompare(b.start));
 }
 
 /** 抓取某场馆某天的排期；请求失败或业务码异常时抛错，由 scheduler 按日期隔离失败 */

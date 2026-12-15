@@ -49,6 +49,10 @@ export interface Slot {
   end: string;
   price: number;
   status: 'free' | 'booked' | 'closed';
+  /** 该时段必须按整段连续预订（如「两小时起订」）：推送卡片展示整段总价而不是单价 */
+  continuous?: boolean;
+  /** 所属连续预订块的标识（如 `18:00-20:00`）：同块内的时段必须一起订，卡片按块换行 */
+  bookingBlock?: string;
 }
 
 export interface Court {

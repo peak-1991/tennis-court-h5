@@ -56,6 +56,12 @@ interface SlotMeta {
   price: number;
   /** 该时段的计费时长（分钟），用于推送卡片里的价格单位 */
   unitMinutes: number;
+  /** 上游时段的原始时长（分钟），未按监控窗口裁剪；连续预订时段按它算总价 */
+  minutes: number;
+  /** 该时段必须整段连续预订：卡片展示总价而不是单价 */
+  continuous: boolean;
+  /** 所属连续预订块标识：只有同一块内的时段才合并成一行 */
+  bookingBlock: string;
   /** 数据源，用于区分合并时段的计费口径 */
   source: VenueSource;
   status: SlotStatus;
@@ -74,6 +80,12 @@ interface FreeRange {
   end: string;
   price: number;
   unitMinutes: number;
+  /** 合并进来的上游时段总时长（分钟），连续预订时段按它算总价 */
+  totalMinutes: number;
+  /** 必须整段连续预订：卡片展示总价 */
+  continuous: boolean;
+  /** 所属连续预订块标识 */
+  bookingBlock: string;
   source: VenueSource;
   slotCount: number;
   slotKeys: string[];
@@ -160,6 +172,23 @@ function formatDateCN(dateKey: string): string {
   const [, month = 1, day = 1] = dateKey.split('-').map(Number);
   const weekday = WEEKDAYS[dateWeekday(dateKey)] ?? '';
   return `${month} 月 ${day} 日（${weekday}）`;
+}
+
+/* HH:MM（或 HH:MM:SS）转成当天的分钟数 */
+function minutesOf(hhmm: string): number {
+  const [hour = 0, minute = 0] = hhmm.split(':').map(Number);
+  return hour * 60 + minute;
+}
+
+/* 时段时长（分钟）；跨零点时按次日算，零长度时段返回 0 */
+function durationMinutes(start: string, end: string): number {
+  const diff = minutesOf(end) - minutesOf(start);
+  return diff >= 0 ? diff : diff + 24 * 60;
+}
+
+/* 总价保留两位小数，避免浮点误差出现 59.999999 这类展示 */
+function formatAmount(value: number): string {
+  return String(Math.round(value * 100) / 100);
 }
 
 /* 固定监控范围：未知场馆与非法时间回退到默认值，避免配置错误导致空跑 */
@@ -265,6 +294,10 @@ function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs:
             end,
             price: slot.price,
             unitMinutes,
+            /* 连续预订必须订满整段，总价按上游原始时长算，不受窗口裁剪影响 */
+            minutes: durationMinutes(slot.start, slot.end),
+            continuous: slot.continuous === true,
+            bookingBlock: slot.bookingBlock ?? '',
             source,
             status: slot.status === 'free' ? 'free' : 'unavailable',
           });
@@ -276,7 +309,11 @@ function observe(cfg: WatchConfig, cache: ScheduleCache, dates: string[], nowMs:
   return slots;
 }
 
-/* 把连续、同价、同计费单位的可订切片合并成一个时段区间 */
+/*
+ * 整理可订时段：
+ *  - 必须连续预订的时段（如「两小时起订」的块）：相邻、同价、同计费单位的合并成整段；
+ *  - 其余时段：按单个时段各自成行，不合并。
+ */
 function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): FreeRange[] {
   const items = [...slots.entries()]
     .filter(([key, meta]) => meta.status === 'free' && (!allowedKeys || allowedKeys.has(key)))
@@ -295,10 +332,22 @@ function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): F
       current.date === item.date &&
       current.court === item.court &&
       current.unitMinutes === item.unitMinutes &&
+      current.continuous === item.continuous &&
       current.source === item.source;
 
-    if (current && sameCourt && current.end === item.start && current.price === item.price) {
+    /* 只有必须连续预订的时段才合并，普通时段可以单独预订，逐个分行展示 */
+    const mergeable =
+      item.continuous &&
+      current !== null &&
+      sameCourt &&
+      /* 只在同一个预订块内合并：滨江晚间 18:00–20:00 与 20:00–22:00 是两块，各占一行 */
+      current.bookingBlock === item.bookingBlock &&
+      current.end === item.start &&
+      current.price === item.price;
+
+    if (current && mergeable) {
       current.end = item.end;
+      current.totalMinutes += item.minutes;
       current.slotCount += 1;
       current.slotKeys.push(item.key);
     } else {
@@ -310,6 +359,9 @@ function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): F
         end: item.end,
         price: item.price,
         unitMinutes: item.unitMinutes,
+        totalMinutes: item.minutes,
+        continuous: item.continuous,
+        bookingBlock: item.bookingBlock,
         source: item.source,
         slotCount: 1,
         slotKeys: [item.key],
@@ -321,16 +373,40 @@ function mergeRanges(slots: Map<string, SlotMeta>, allowedKeys?: Set<string>): F
   return ranges;
 }
 
+/*
+ * 单行价格：
+ *  - 需连续预订的场地只能整段订，直接给总价，不展示单个时间段的单价；
+ *  - 其余场地仍展示单价与计费单位。
+ */
+function rangePriceLabel(range: FreeRange): string {
+  if (!range.price) return '';
+  if (range.continuous && range.totalMinutes > 0 && range.unitMinutes > 0) {
+    return ` · ¥${formatAmount((range.price * range.totalMinutes) / range.unitMinutes)}`;
+  }
+  const unit = range.unitMinutes === 60 ? '/小时' : '/30分钟';
+  return ` · ¥${range.price}${unit}`;
+}
+
 function buildMessage(ranges: FreeRange[], cfg: WatchConfig): PushMessage {
   const count = ranges.length;
   const title = `新释放 ${count} 个可订时段`;
+
+  const hasContinuous = ranges.some((range) => range.continuous);
+  const hasUnitPrice = ranges.some((range) => !range.continuous);
 
   const lines: string[] = [];
   lines.push('**网球场空位提醒 · 空位释放**');
   lines.push('');
   lines.push('以下时段刚刚由「不可预订」变为「可预订」。');
-  lines.push(`监控时段 **${cfg.start}–${cfg.end}**，共 **${count}** 个可订时段（连续时段已合并）。`);
-  lines.push('价格均为该场地的**单价**，不是整个时段的总价。');
+  const summary = `监控时段 **${cfg.start}–${cfg.end}**，共 **${count}** 个可订时段`;
+  lines.push(hasContinuous ? `${summary}（需连续预订的时段已合并为整段）。` : `${summary}。`);
+  if (hasContinuous && hasUnitPrice) {
+    lines.push('需连续预订的场地价格为该时段的**总价**；其余场地按单个时段分行，价格为**单价**。');
+  } else if (hasContinuous) {
+    lines.push('以下场地需连续预订，价格为该时段的**总价**。');
+  } else {
+    lines.push('价格均为该场地的**单价**，不是整个时段的总价。');
+  }
   lines.push('');
 
   if (count === 0) {
@@ -348,9 +424,7 @@ function buildMessage(ranges: FreeRange[], cfg: WatchConfig): PushMessage {
       const [venue = '', date = ''] = key.split('|');
       lines.push(`**${venue} · ${formatDateCN(date)}**`);
       for (const range of items.slice(0, MAX_LINES_PER_VENUE)) {
-        const unit = range.unitMinutes === 60 ? '/小时' : '/30分钟';
-        const price = range.price ? ` · ¥${range.price}${unit}` : '';
-        lines.push(`• ${range.court} ${range.start}–${range.end}${price}`);
+        lines.push(`• ${range.court} ${range.start}–${range.end}${rangePriceLabel(range)}`);
       }
       if (items.length > MAX_LINES_PER_VENUE) {
         lines.push(`• 另有 ${items.length - MAX_LINES_PER_VENUE} 个时段，详见订场页`);
