@@ -175,9 +175,18 @@ interface RawSlot {
   fieldStatus?: number | string;
 }
 
+/* 场地分时段的预订规则：minHour 为起订时长（小时），wholeHour 为是否必须整小时对齐 */
+interface RawRule {
+  startTime: string;
+  endTime: string;
+  minHour?: number | string;
+  wholeHour?: number | string;
+}
+
 interface RawField {
   fieldId: number | string;
   fieldName: string;
+  ruleList?: RawRule[];
   timeList?: RawSlot[];
 }
 
@@ -219,21 +228,67 @@ async function fetchSchedule(stId: number, date: string, env?: CloudflareEnv): P
   return decryptPayload(json.enData, json.enKey, env);
 }
 
+/* HH:MM（或 HH:MM:SS）转成当天的分钟数 */
+function minutesOf(hhmm: string): number {
+  const [hour = 0, minute = 0] = hhmm.slice(0, 5).split(':').map(Number);
+  return hour * 60 + minute;
+}
+
+function hhmmOf(minutes: number): string {
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/* 覆盖该时段的预订规则（时段必须完全落在规则区间内） */
+function ruleOf(rules: RawRule[], start: string, end: string): RawRule | undefined {
+  const from = start.slice(0, 5);
+  const to = end.slice(0, 5);
+  return rules.find((rule) => from >= rule.startTime.slice(0, 5) && to <= rule.endTime.slice(0, 5));
+}
+
+/*
+ * 时段所属的连续预订块：按「规则起点 + k × 起订时长」切分。
+ * 例如滨江晚间 18:00–20:00、20:00–22:00 两条规则各是一个 2 小时块，
+ * 块与块之间不能连着订，卡片按块换行。
+ */
+function bookingBlockOf(rule: RawRule, start: string): string {
+  const ruleStart = minutesOf(rule.startTime);
+  const ruleEnd = minutesOf(rule.endTime);
+  const minMinutes = Math.round((Number(rule.minHour) || 0) * 60);
+  if (minMinutes <= 0) return '';
+  const index = Math.max(0, Math.floor((minutesOf(start) - ruleStart) / minMinutes));
+  const blockStart = ruleStart + index * minMinutes;
+  const blockEnd = Math.min(ruleEnd, blockStart + minMinutes);
+  return `${hhmmOf(blockStart)}-${hhmmOf(blockEnd)}`;
+}
+
 function normalizeCourts(raw: ScheduleRaw): Court[] {
-  return (raw.fieldList || []).map((field) => ({
-    id: field.fieldId,
-    name: field.fieldName,
-    slots: (field.timeList || []).map((slot): Slot => {
-      const status = Number(slot.fieldStatus);
-      const state: Slot['status'] = status === 1 ? 'free' : status === 2 ? 'booked' : 'closed';
-      return {
-        start: slot.startTime,
-        end: slot.endTime,
-        price: Number(slot.price) || 0,
-        status: state,
-      };
-    }),
-  }));
+  return (raw.fieldList || []).map((field) => {
+    const rules = field.ruleList || [];
+    return {
+      id: field.fieldId,
+      name: field.fieldName,
+      slots: (field.timeList || []).map((slot): Slot => {
+        const status = Number(slot.fieldStatus);
+        const state: Slot['status'] = status === 1 ? 'free' : status === 2 ? 'booked' : 'closed';
+        const rule = ruleOf(rules, slot.startTime, slot.endTime);
+        const minMinutes = rule ? Math.round((Number(rule.minHour) || 0) * 60) : 0;
+        const duration = Math.max(0, minutesOf(slot.endTime) - minutesOf(slot.startTime));
+        /*
+         * 起订时长超过单个切片时长：单独一个切片订不了，必须连续预订。
+         * 例如滨江白天 1 小时起订、晚间 2 小时起订（切片都是 30 分钟）。
+         */
+        const continuous = minMinutes > duration;
+        return {
+          start: slot.startTime,
+          end: slot.endTime,
+          price: Number(slot.price) || 0,
+          status: state,
+          continuous,
+          bookingBlock: continuous && rule ? bookingBlockOf(rule, slot.startTime) : undefined,
+        };
+      }),
+    };
+  });
 }
 
 /* 供 server/utils/scheduler.ts 复用同一套排期抓取与解密逻辑 */
