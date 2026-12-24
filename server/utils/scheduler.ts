@@ -6,7 +6,7 @@ import { pushToFeishu } from './notify';
 import { bindingsFromTask } from './cloudflare';
 
 /*
- * 定时监控（由 server/plugins/scheduled.ts 的 cloudflare:scheduled hook 调用）
+ * 定时监控（由 worker.ts 的 scheduled 入口调用）
  *
  * 没有页面与订阅表：监控范围由环境变量固定（WATCH_VENUES / WATCH_START / WATCH_END），
  * 推送开关由 PUSH_VENUES 固定；所有提醒统一推送到 FEISHU_WEBHOOK 对应的飞书群。
@@ -882,9 +882,8 @@ async function runOnce(env: CloudflareEnv): Promise<void> {
 }
 
 /*
- * 由 server/plugins/scheduled.ts 的 cloudflare:scheduled hook 调用。
- * Nitro 的 Worker 入口会传 { controller, env, context }，并用
- * context.waitUntil 等待 hook 的 promise，所以这里 await 完即可。
+ * 由 worker.ts 的 scheduled 入口调用（Cloudflare 以 (controller, env, ctx) 调用，
+ * 这里直接传入 env 与 ctx，所以 await 完即可）。
  */
 export async function runScheduler(env: CloudflareEnv | undefined, context: unknown): Promise<void> {
   const bindings = env || bindingsFromTask(context);

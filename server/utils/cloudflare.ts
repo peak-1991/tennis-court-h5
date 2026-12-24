@@ -1,10 +1,9 @@
 /*
  * 读取 Cloudflare 绑定（D1、vars、secrets）。
  *
- * nitropack 2.14 的 cloudflare_module runtime 会：
- *  - 把 env 挂到 globalThis.__env__
- *  - 在 scheduled task 的 context.cloudflare.env 里传同一份 env
- * 定时任务优先用 hook 传进来的 env，缺失时由 bindingsFromTask 兜底。
+ * Next.js 侧的定时任务入口（worker.ts 的 scheduled）会把 Cloudflare 传入的 env
+ * 直接交给 runScheduler；env 缺失时由 bindingsFromTask 兜底，
+ * 兼容 context.cloudflare.env 或全局 __env__ 两种载体。
  */
 import type { CloudflareEnv } from '../../shared/types';
 

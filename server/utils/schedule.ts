@@ -78,7 +78,7 @@ function parsePkcs1(base64: string): RsaKey {
 }
 
 function modPow(base: bigint, exponent: bigint, modulus: bigint): bigint {
-  /* 用 BigInt() 而非 1n 字面量，兼容 Nitro 的 es2019 打包目标 */
+  /* 用 BigInt() 而非 1n 字面量，兼容较低的打包目标 */
   const ONE = BigInt(1);
   let result: bigint = ONE;
   let value: bigint = base % modulus;

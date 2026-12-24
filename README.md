@@ -2,9 +2,9 @@
 
 > 项目名沿用最初的 H5 版本，但当前**没有前端页面**。它是一个纯服务端定时监控服务：抓取场馆排期，发现「不可订 → 可订」的空位释放后，把合并后的时段以飞书卡片推送到**同一个飞书群**。
 >
-> 更新日期：2026-12-15
+> 更新日期：2026-12-24
 
-- 技术栈：Nuxt 4 / Nitro（`cloudflare_module` 预设）+ Cloudflare D1 + Cron Trigger（每分钟）+ 飞书群自定义机器人
+- 技术栈：Next.js 16（`@opennextjs/cloudflare` / OpenNext 适配器）+ 自定义 Worker 入口（`worker.ts`）+ Cloudflare D1 + Cron Trigger（每分钟）+ 飞书群自定义机器人
 - 唯一对外接口 `GET /` 是健康检查，返回 `{"ok":true,"service":"tennis-court-alerts"}`
 - 没有订阅表、用户配置和开放 API：监控范围与推送开关都是 `wrangler.jsonc` 里的固定配置，改完需重新部署
 - 所有提醒发到同一个飞书群；入群方式由你分享群二维码 / 邀请完成，与本服务无关
@@ -15,7 +15,7 @@
 
 | 项 | 要求 |
 | --- | --- |
-| Node.js | 需满足 Nuxt 4 的 `^22.22.3`、`^24.15.0` 或 `>=26.0.0`；Wrangler 4 另要求 `>=22.12.0`。本仓库验证环境：`v26.13.1` |
+| Node.js | 需满足 Next.js 16 的 `>=20.9.0`；Wrangler 4 另要求 `>=22.12.0`。本仓库验证环境：`v26.13.1` |
 | npm | 随 Node 提供（验证环境 `11.20.0`），依赖锁定在 `package-lock.json` |
 | Cloudflare 账号 | 仅首次建库、远程迁移与部署需要，先执行 `npx wrangler login` |
 | Wrangler | `4.172.0`，已包含在 `devDependencies`，通过 `npx wrangler` 调用 |
@@ -26,10 +26,10 @@
 ## 2. 首次本地运行
 
 ```bash
-npm install                  # postinstall 会自动执行 nuxt prepare
+npm install                  # 安装 Next.js / OpenNext / Wrangler 依赖
 cp .dev.vars.example .dev.vars
 npm run d1:local              # 给 D1 本地副本建表 / 应用迁移
-npm run preview               # build + wrangler dev --test-scheduled，端口 8787
+npm run preview               # opennextjs-cloudflare build + preview --test-scheduled，端口 8787
 ```
 
 PowerShell 下第二行改用 `Copy-Item .dev.vars.example .dev.vars`。`.dev.vars` 已被 `.gitignore` 忽略；模板中 `DRY_RUN=true`，只把消息打进日志、不请求飞书，因此本地跑通逻辑不需要填真实 Webhook。
@@ -42,8 +42,8 @@ curl "http://127.0.0.1:8787/"
 ```
 
 - 本地 `wrangler dev` 不会自动按 Cron 跑，必须用 `__scheduled` 手动触发。
-- `wrangler dev` 直接运行 `.output/`，**改过源码后必须先 `npm run build`**，否则验证的是旧产物；`npm run preview` 已包含这一步。
-- `npm run dev`（Nuxt 开发服务器，端口 3000）也可用，同样没有页面，也只读写 D1 本地副本。
+- `wrangler dev` 运行的是 `.open-next/` 构建产物（通过 `worker.ts` 自定义入口引入），**改过源码后必须先重新构建**（`npm run build:worker` / `opennextjs-cloudflare build`），否则验证的是旧产物；`npm run preview` 已包含这一步。
+- `npm run dev`（Next.js 开发服务器，端口 3000）也可用，同样没有页面，也只读写 D1 本地副本；定时任务（Cron）不会被 `next dev` 触发，验证 Cron 请用 `npm run preview` + `__scheduled`。
 - 本地状态落在 `.wrangler/state`，不会读写线上库；不要为本地单独建 Cloudflare 环境或数据库。
 
 ## 3. 命令清单
@@ -52,12 +52,13 @@ curl "http://127.0.0.1:8787/"
 
 | 命令 | 作用 |
 | --- | --- |
-| `npm install` | 安装依赖，`postinstall` 触发 `nuxt prepare` |
-| `npm run dev` | Nuxt 开发服务器（3000），无页面 |
-| `npm run build` | 构建 `.output/` Worker 产物，`wrangler.jsonc` 的 `main` 指向它 |
-| `npm run typecheck` | `nuxt typecheck`（本仓库验证通过） |
-| `npm run preview` | `build` 后启动 `wrangler dev --test-scheduled`（8787） |
-| `npm run deploy` | `build` 后 `wrangler deploy` |
+| `npm install` | 安装依赖（无 postinstall 步骤） |
+| `npm run dev` | Next.js 开发服务器（3000），无页面 |
+| `npm run build` | `next build`，只构建 Next.js 应用（供 OpenNext 构建调用） |
+| `npm run build:worker` | `opennextjs-cloudflare build`：构建 Next.js 并生成 `.open-next/` Worker 产物，`wrangler.jsonc` 的 `main`（`worker.ts`）引入它 |
+| `npm run typecheck` | `tsc --noEmit`（本仓库验证通过） |
+| `npm run preview` | 先 `opennextjs-cloudflare build`，再启动 `opennextjs-cloudflare preview --test-scheduled`（即 `wrangler dev --test-scheduled`，8787） |
+| `npm run deploy` | 先 `opennextjs-cloudflare build`，再 `opennextjs-cloudflare deploy`（内部执行 `wrangler deploy`） |
 | `npm run d1:setup` | 首次创建/复用线上 D1、回填 `database_id` 并应用远程迁移 |
 | `npm run d1:local` | 把迁移应用到 D1 本地副本 |
 | `npm run d1:prod` | 把迁移应用到线上 D1 |
@@ -125,7 +126,7 @@ npm run deploy
 | --- | --- |
 | 确认 Worker 在线 | `curl https://<your-worker-domain>/`，应返回 `{"ok":true,"service":"tennis-court-alerts"}` |
 | 看线上实时日志 | `npx wrangler tail tennis-court-h5` |
-| 本地改动没生效 | 先 `npm run build`；`wrangler dev` 跑的是 `.output/` |
+| 本地改动没生效 | 先重新构建：`npm run build:worker`（`npm run preview` 已包含）；`wrangler dev` 跑的是 `.open-next/` 构建产物 |
 | 想看消息内容又不发群 | 保持 `DRY_RUN=true`，日志里找 `[scheduler][dry-run]` |
 | 群里没收到消息 | 依次检查 `PUSH_VENUES`、`DRY_RUN`、`FEISHU_WEBHOOK` / 签名密钥、监控时段、是否首次建基线；周末日期的场每 5 分钟才观察一次 |
 | 查线上状态量 | `npx wrangler d1 execute tennis-court-h5-prod --remote --command "SELECT COUNT(*) FROM slot_state"` |
@@ -136,9 +137,10 @@ npm run deploy
 ## 8. 目录结构
 
 ```text
+app/
+  route.ts                    GET / 健康检查（Next.js Route Handler）
+worker.ts                     自定义 Worker 入口：复用 OpenNext 的 fetch，Cron scheduled → runScheduler
 server/
-  plugins/scheduled.ts        Cron 触发 → runScheduler
-  routes/index.get.ts         GET / 健康检查
   utils/scheduler.ts          监控主流程、状态对比、去重、推送与重试
   utils/schedule.ts           东信加密排期抓取与场馆定义
   utils/schedule-dgstyzx.ts  市体育中心明文排期与晚间时段归一化
@@ -149,8 +151,9 @@ shared/                       共享类型（D1 绑定、排期结构）与 Webh
 migrations/                   D1 迁移 0001–0010
 scripts/setup-d1.mjs          首次建库并回填 database_id
 docs/push-logic.md            推送逻辑与当前配置的权威细节文档
-wrangler.jsonc                vars、D1 绑定、Cron 触发器
-nuxt.config.ts                Nitro cloudflare_module 预设
+wrangler.jsonc                vars、D1 绑定、Cron 触发器、Worker 入口与静态资源
+next.config.ts                Next.js 配置（Turbopack 根目录 + initOpenNextCloudflareForDev）
+open-next.config.ts           OpenNext Cloudflare 配置（默认 dummy 缓存）
 ```
 
 ## 9. 文档索引

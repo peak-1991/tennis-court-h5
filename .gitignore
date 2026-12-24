@@ -6,5 +6,7 @@ node_modules
 .DS_Store
 npm-debug.log*
 .dev.vars
-.nuxt
-.output
+.next
+.open-next
+next-env.d.ts
+*.tsbuildinfo

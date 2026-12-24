@@ -1,14 +1,14 @@
 # 网球场空位提醒 · 推送逻辑与当前配置
 
-> 更新日期：2026-12-14
-> 项目形态：Cloudflare Worker（Nuxt/Nitro）+ D1 + 每分钟 Cron，无前端页面；提醒统一推送到一个飞书群。
+> 更新日期：2026-12-24
+> 项目形态：Cloudflare Worker（Next.js / OpenNext + 自定义 Worker 入口）+ D1 + 每分钟 Cron，无前端页面；提醒统一推送到一个飞书群。
 > 当前只推送「空位释放」提醒；12:00 放场日报与 00:00 新增可订日日报已取消。
 
 ## 1. 整体结构
 
 ```
 Cloudflare Cron（* * * * * 每分钟）
-  └─ server/plugins/scheduled.ts（cloudflare:scheduled hook）
+  └─ worker.ts（scheduled handler）
        └─ server/utils/scheduler.ts
             ├─ 读取固定监控配置（WATCH_START / WATCH_END / WATCH_VENUES）与推送开关（PUSH_VENUES）
             ├─ 重试上一轮推送失败的消息（pending_push 队列）
@@ -22,7 +22,7 @@ D1（生产库 tennis-court-h5-prod；本地使用其本地副本）
   └─ monitor_state  单行状态：状态摘要、推送计数、待重试消息队列
 
 Worker 路由
-  └─ GET /  仅返回 {"ok":true,"service":"tennis-court-alerts"}，没有页面
+  └─ app/route.ts：GET / 仅返回 {"ok":true,"service":"tennis-court-alerts"}，没有页面
 ```
 
 - 没有订阅表、订阅接口和用户配置：**所有人的提醒都发到同一个群**。
@@ -310,7 +310,7 @@ sign = Base64( HMAC-SHA256(key, 空字符串) )
 
 ## 8. 单轮执行顺序
 
-1. Cron 触发 → Nitro `cloudflare:scheduled` hook，每轮只跑一次 `runOnce`；
+1. Cron 触发 → `worker.ts` 的 `scheduled`，每轮只跑一次 `runOnce`；
 2. 读取固定配置（非法值回退默认：全部场馆、18:00–22:00）、推送开关与 `monitor_state`；
 3. 若 `pending_push` 非空，用条件更新认领队首失败消息并重试一次；
 4. 确定本轮日期（全部工作日日期，5 分钟刻度再加周末日期），抓取排期；
@@ -326,8 +326,8 @@ sign = Base64( HMAC-SHA256(key, 空字符串) )
 # 1) 本地 D1 应用迁移（创建/更新 tennis-court-h5-prod 的本地副本）
 npm run d1:local
 
-# 2) 重新构建 Worker 产物；wrangler.jsonc 的 main 指向 .output，源码改过后必须先 build
-npm run build
+# 2) 重新构建 Next.js + Worker 产物（opennextjs-cloudflare build，输出 .open-next/）
+npm run build:worker
 
 # 3) 启动 Worker 预览（带定时任务测试入口，端口 8787）
 npx wrangler dev --test-scheduled
@@ -336,12 +336,13 @@ npx wrangler dev --test-scheduled
 curl "http://127.0.0.1:8787/__scheduled?cron=*+*+*+*+*"
 ```
 
-- `npx wrangler dev --test-scheduled` 直接跑 `.output`，不做 build；缺少第 2 步会验证到旧产物。`npm run preview` 等价于 `npm run build && wrangler dev --test-scheduled`。
+- `npx wrangler dev --test-scheduled` 通过 `worker.ts` 运行 `.open-next/` 产物，不做 build；缺少第 2 步会验证到旧产物。`npm run preview` 等价于 `npm run build:worker && opennextjs-cloudflare preview --test-scheduled`（内部即 `wrangler dev --test-scheduled`）。
+- `npm run build` 只是 `next build`，不会生成 `.open-next/` Worker 产物；构建 Worker 用 `npm run build:worker`。
 - 本地 `.dev.vars` 的 `DRY_RUN=true` 会覆盖线上变量，日志会打印 `[scheduler][dry-run] <标题> + 正文`，不会真的发飞书。
 - 汇总日志里的「推送 `<keys>`」「开关拦截 `N`」「待重试 `N`」可用来核对推送开关与重试队列是否生效。
 - 常规轮日志标注「常规(仅工作日)」或「常规+周末」，按触发时的北京时间分钟数判定；连续触发可核对周末日期是否只在 5 分钟刻度被抓取（`排期` 数量随之变化）。
 - 需要本地真发时，把 `.dev.vars` 里的 `DRY_RUN` 改为 `false`（或用 `--var DRY_RUN:false`），注意会发到真实群。
-- `npm run dev`（Nuxt dev，端口 3000）同样只读写本地副本，页面已不存在。
+- `npm run dev`（Next.js dev，端口 3000）同样只读写本地副本，页面已不存在；`next dev` 不会触发 Cron，验证定时任务仍需 `npm run preview` + `__scheduled`。
 - 定时任务实际由 Cron 每分钟触发；本地 `wrangler dev` 不会自动按 Cron 跑，必须用 `__scheduled` 手动触发。
 
 ## 10. 部署
@@ -392,15 +393,16 @@ npx wrangler d1 execute tennis-court-h5-prod --remote --command \
 
 | 文件 | 作用 |
 | --- | --- |
-| `wrangler.jsonc` | 环境变量、D1 绑定、Cron 触发器（每分钟） |
-| `nuxt.config.ts` | Nitro `cloudflare_module` 配置，仅保留 Worker |
-| `server/plugins/scheduled.ts` | 把 Cron 转给 `runScheduler`（env 缺失时由 `bindingsFromTask` 兜底） |
+| `wrangler.jsonc` | 环境变量、D1 绑定、Cron 触发器（每分钟）、Worker 入口 `worker.ts` 与静态资源 |
+| `next.config.ts` | Next.js 配置（Turbopack 根目录 + `initOpenNextCloudflareForDev`） |
+| `open-next.config.ts` | OpenNext Cloudflare 配置（默认 dummy 缓存，无需 R2） |
+| `worker.ts` | 自定义 Worker 入口：复用 OpenNext 的 fetch，把 Cron `scheduled` 转给 `runScheduler`（env 缺失时由 `bindingsFromTask` 兜底） |
+| `app/route.ts` | 健康检查 `GET /`（无页面） |
 | `server/utils/scheduler.ts` | 监控主流程、推送开关、失败重试队列、按 source 分发抓取、空位释放判定、失败日期隔离、状态读写 |
 | `server/utils/schedule.ts` | 东信排期抓取、RSA/AES 解密、场馆定义 |
 | `server/utils/schedule-dgstyzx.ts` | 市体育中心独立数据协议（明文排期、18:00–20:00 整段块、其余按 1 小时切片） |
 | `server/utils/notify.ts` | 飞书卡片构造、签名、错误判断 |
 | `server/utils/cloudflare.ts` | 定时任务 env 缺失时读取 Workers 绑定的兜底（`bindingsFromTask`） |
-| `server/routes/index.get.ts` | 健康检查（无页面） |
 | `migrations/` | 0001–0005 历史迁移，0006 全局监控结构，0007 新增可订日日报占位字段，0008 历史时间转北京时间，0009 增加 `pending_push` 重试队列列，0010 删除两个日报占位字段 |
 
 > 历史遗留已清理：两个日报占位字段由 `0010` 删除；根目录 `.watch-state.json`、`.data/` 下 12-10 的旧库导出与空壳本地状态副本已移除（都是被 `.gitignore` 忽略的本地文件，不参与运行，也不被当前 `persistDir` 引用）。

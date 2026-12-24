@@ -2,19 +2,20 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "tennis-court-h5",
 
-  // Nuxt / Nitro cloudflare_module 产物：健康检查与定时任务都在同一个 Worker 里
-  "main": ".output/server/index.mjs",
-  "assets": { "directory": ".output/public", "binding": "ASSETS" },
+  // Next.js（@opennextjs/cloudflare）产物 + 自定义 Worker 入口：
+  // worker.ts 复用 OpenNext 生成的 fetch 处理器，并导出 scheduled 处理 Cron
+  "main": "worker.ts",
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "compatibility_date": "2026-12-06",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "observability": { "enabled": true },
 
-  // 定时触发器；实际处理逻辑在 server/plugins/scheduled.ts 的 cloudflare:scheduled hook
+  // 定时触发器；实际处理逻辑在 worker.ts 的 scheduled 中调用 server/utils/scheduler.ts
   // 每分钟触发，由 scheduler.ts 按排期日期分流：周一~周五 1 分钟 / 周末 5 分钟
   "triggers": { "crons": ["* * * * *"] },
 
   // 只有一个环境：生产。
-  // 本地 `wrangler dev` / `nuxt dev` 使用同名 D1 的本地副本，不会读写线上数据。
+  // 本地 `wrangler dev` / `next dev` 使用同名 D1 的本地副本，不会读写线上数据。
   // database_id 由 `npm run d1:setup` 创建并回填；换 Cloudflare 账号时重跑即可。
   "vars": {
     "ENV_NAME": "production",

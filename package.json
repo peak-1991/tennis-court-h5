@@ -4,22 +4,27 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "nuxt dev",
-    "build": "nuxt build",
-    "postinstall": "nuxt prepare",
-    "typecheck": "nuxt typecheck",
-    "preview": "nuxt build && wrangler dev --test-scheduled",
-    "deploy": "nuxt build && wrangler deploy",
+    "dev": "next dev",
+    "build": "next build",
+    "build:worker": "opennextjs-cloudflare build",
+    "typecheck": "tsc --noEmit",
+    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview --test-scheduled",
+    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
     "d1:setup": "node scripts/setup-d1.mjs",
     "d1:local": "wrangler d1 migrations apply tennis-court-h5-prod --local -y --persist-to .wrangler/state",
     "d1:prod": "wrangler d1 migrations apply tennis-court-h5-prod --remote -y"
   },
   "dependencies": {
-    "nuxt": "^4.7.1"
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "^1.21.2",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "typescript": "^6.0.3",
-    "vue-tsc": "^3.4.1",
     "wrangler": "^4.172.0"
   }
 }
