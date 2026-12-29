@@ -120,11 +120,13 @@ npm run deploy
 
 部署后第一轮只建立状态基线，不会把当前已有空位一次性推送。
 
+线上访问地址为自定义域名 `https://tennis.vexex.vip`，由 `wrangler.jsonc` 的 `routes`（`custom_domain: true`）绑定；`vexex.vip` 需与 Worker 在同一 Cloudflare 账号下，部署时自动创建 DNS 记录与证书。修改域名后重新执行 `npm run deploy` 即可。
+
 ## 7. 验证与排障
 
 | 场景 | 做法 |
 | --- | --- |
-| 确认 Worker 在线 | `curl https://<your-worker-domain>/`，应返回 `{"ok":true,"service":"tennis-court-alerts"}` |
+| 确认 Worker 在线 | `curl https://tennis.vexex.vip/`，应返回 `{"ok":true,"service":"tennis-court-alerts"}` |
 | 看线上实时日志 | `npx wrangler tail tennis-court-h5` |
 | 本地改动没生效 | 先重新构建：`npm run build:worker`（`npm run preview` 已包含）；`wrangler dev` 跑的是 `.open-next/` 构建产物 |
 | 想看消息内容又不发群 | 保持 `DRY_RUN=true`，日志里找 `[scheduler][dry-run]` |

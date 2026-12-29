@@ -10,6 +10,9 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "observability": { "enabled": true },
 
+  // 自定义域名：绑定到 vexex.vip 下的二级域名，Cloudflare 自动创建 DNS 记录与证书
+  "routes": [{ "pattern": "tennis.vexex.vip", "custom_domain": true }],
+
   // 定时触发器；实际处理逻辑在 worker.ts 的 scheduled 中调用 server/utils/scheduler.ts
   // 每分钟触发，由 scheduler.ts 按排期日期分流：周一~周五 1 分钟 / 周末 5 分钟
   "triggers": { "crons": ["* * * * *"] },
